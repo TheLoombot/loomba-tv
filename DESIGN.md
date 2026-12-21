@@ -1,19 +1,22 @@
 # TV Channel App: Design Doc
 
-Status: Draft v1
-Date: 2026-12-21
+Status: v1 deployed on a custom domain (site: static-assets Worker; media: R2 behind its own hostname)
+Updated: 2026-12-21
 
 ## 1. Summary
 
-A public, no-auth web page that plays an always-on "live TV channel" built from a personal library of videos in assorted formats. Viewers see roughly the same thing at roughly the same time. The system is "fake live": videos are pre-encoded to HLS and served as static files, and the browser decides what is playing from the wall clock and a schedule file. There is no server process running 24/7.
+A no-login web page that plays always-on "live TV channels" built from a personal library of videos in assorted formats. Viewers of a channel see roughly the same thing at roughly the same time. The system is "fake live": videos are pre-encoded to HLS and served as static files, and the browser decides what is playing from the wall clock and a per-channel schedule file. There is no server process running 24/7.
+
+Runbook for deploying and operating it: `DEPLOY.md`.
 
 ## 2. Goals and non-goals
 
 **Goals**
 - Cheap to run: near-zero compute, no egress fees.
-- Simple to operate: static hosting plus an offline ingest/scheduling script.
-- Channel feel: approximate sync between viewers, "now playing" and "up next".
-- Schedule format that supports hand-curated time slots later without player changes.
+- Simple to operate: static hosting plus offline ingest/scheduling/deploy scripts.
+- Channel feel: multiple channels, approximate sync between viewers, "now playing" and "up next".
+- A folder-per-channel library layout where sub-folders become "shows" later.
+- A schedule format that supports hand-curated time slots later without player changes.
 
 **Non-goals (v1)**
 - True live ingest, DVR, chat, accounts, or authentication.
@@ -25,31 +28,37 @@ A public, no-auth web page that plays an always-on "live TV channel" built from 
 
 | Topic | Decision |
 |---|---|
-| Library size | Medium: 20-200 hours (about 10-90 GB encoded at 480p, about 1 Mbps) |
+| Library size | Medium: 20-200 hours. Measured: about 0.47 GB per hour at 480p |
+| Channels | One per source folder; first sub-folder inside a channel = show |
 | Sync | Approximate; drift of several seconds tolerated |
-| Ordering | Shuffle for now; schedule is an explicit list so curated slots can come later |
+| Schedule | One looping cycle per channel, reshuffled each cycle by a seeded shuffle computed in the browser |
 | Transitions | A brief gap between videos is acceptable (client-side scheduling, hls.js) |
-| UI | Video player plus "now playing" and "up next" |
-| Rights | Personal use for now: unlisted, `noindex`, easy per-video removal |
-| Audio | Muted autoplay with an unmute button |
-| Hosting | Cloudflare: R2 (storage), Pages (static site) |
+| UI | Video player, now-playing overlay, volume/mute, channel buttons (and up/down arrow keys), "up next" footer |
+| Video format | 480p only, single rendition |
+| Audio | Muted autoplay with an unmute button; volume slider appears after first unmute |
+| Hosting | Cloudflare: R2 (media) + a Worker with static assets (site), each on its own subdomain of a domain whose DNS is on Cloudflare |
+| Access | Public to anyone with the links; `noindex` only (see section 6) |
 
 ## 4. Architecture
 
 ```
  [source folders, one per channel; sub-folders = shows]
-       |  ffmpeg (offline, your machine)
+       |  tools/ingest.py (ffmpeg, offline, your machine)
        v
- [HLS: channels/<ch>/<folders>/<video>/index.m3u8 + segments] --upload--> [Cloudflare R2 + CDN]
- [channels/<ch>/catalog.json] --> schedule generator --> [channels/<ch>/schedule.json] --upload--> R2
- [channels.json]  (index of channels)
-                                                                 |
- [Cloudflare Pages: index.html, player.js (hls.js)]              |
-        ^                                                        |
-        +------------------- browser fetches schedule + segments +
+ [public/channels/<ch>/<folders>/<video>/index.m3u8 + segments]
+ [public/channels/<ch>/catalog.json]  (local only)
+ [public/channels.json]
+       |  tools/schedule.py            -> [public/channels/<ch>/schedule.json]
+       |  tools/deploy.sh media        (rclone)
+       v
+ [R2 bucket, public via its custom hostname] <-------- media (segments, playlists, schedules, channels.json)
+                                                      ^
+ [Worker with static assets: index.html, player.js, config.js]
+       ^  tools/deploy.sh site (wrangler)            |
+       +--------- browser loads the page, then fetches media from MEDIA_BASE
 ```
 
-Nothing server-side runs besides serving static files. The only compute is two offline jobs: ingest/encode and schedule generation.
+Nothing server-side runs besides Cloudflare serving static files. The only compute is the offline jobs: ingest/encode, schedule generation, and deploy.
 
 ### 4.0 Channels and shows
 
@@ -61,23 +70,23 @@ source:  News Net/Morning Show/Ep 1.mkv   ->  channels/news-net/morning-show/ep-
 ```
 
 - Folder and file names are slugged for URLs; original names are kept in the catalog for display. If two sources slug to the same id, a short hash of the source path is appended.
-- Each channel has its own catalog and its own independent schedule. `channels.json` indexes them (id, display name, video count, total duration).
+- Each channel has its own catalog and its own independent schedule. `channels.json` indexes them (id, display name, video count, total duration) and is rewritten after every finished video, so a long ingest is usable while it runs.
 - Ingest is incremental: sources are matched by relative path, size and mtime. Missing sources are reported, and removed with `--prune`.
 - Removing a channel is deleting its `channels/<ch>/` prefix and re-running ingest to rebuild `channels.json`.
 
 ### 4.1 Ingest pipeline (offline)
 
 - Input: any format ffmpeg can read.
-- Output per video: HLS (H.264 video, AAC audio), 2-4 s segments, `channels/<ch>/<path>/index.m3u8`.
-- Renditions: 480p only to start (single rendition, no adaptive ladder). Add 720p and a master playlist later if needed.
-- Normalize loudness and frame rate where practical so the channel does not jump in volume between videos.
+- Output per video: HLS VOD (H.264 main profile, AAC stereo, 4 s target segments, keyframe every 2 s), `channels/<ch>/<path>/index.m3u8`.
+- Renditions: 480p only (single rendition, no adaptive ladder). Add 720p and a master playlist later if needed.
+- Encoders: libx264 (default, about 900 kbps, preset medium, best quality per bit) or `--fast` for Apple's hardware encoder (h264_videotoolbox, about 1000 kbps, faster, slightly less efficient). `--jobs N` encodes N files at once. Measured on an M1: libx264 about 6.5x realtime, `--fast` about 9x, `--fast --jobs 2` about 15x. More parallel libx264 jobs gain almost nothing.
+- Audio loudness is normalized (loudnorm) so the channel does not jump in volume between videos.
 - Record per video in `channels/<ch>/catalog.json`: `id`, `title`, `show`, `path`, `source`, `size`, `mtime`, `durationSec`.
-- Upload to R2 (rclone or `wrangler r2`). Segments are immutable, so they get long cache TTLs.
-- Removing a video: delete its folder in R2, drop it from `catalog.json`, regenerate the schedule.
+- `catalog.json` is local bookkeeping: it holds source file paths and is never uploaded.
 
 ### 4.2 Schedule (one looping cycle per channel)
 
-`tools/schedule.py` reads each channel's `catalog.json` and writes `channels/<ch>/schedule.json` (or `--channel ID` for one). The file is a single cycle, not a timeline:
+`tools/schedule.py` reads each channel's `catalog.json` and writes `channels/<ch>/schedule.json` (or `--channel ID` for one). It also prints cycle length and encoded/source sizes per channel and in total. The file is a single cycle, not a timeline:
 
 ```json
 {
@@ -99,63 +108,75 @@ The client turns this into a timeline:
 
 ### 4.3 Player (browser)
 
-Static page using `hls.js` (native HLS on Safari).
+Static page (`index.html`, `player.js`, `config.js`) using `hls.js` from a CDN (native HLS on Safari).
 
-0. Fetch `channels.json`; pick the channel from the URL hash (`#news-net`), else the last one used (localStorage), else the first. Switching channels (buttons, or up/down arrow keys) fetches that channel's schedule and re-tunes; the hash and localStorage update.
-1. Fetch `channels/<ch>/schedule.json` (short cache TTL).
-2. Determine current time. Prefer the `Date` response header of the schedule fetch over `Date.now()` to protect against wrong client clocks; keep an offset.
-3. Build the concrete entries for the current cycle and the next from the cycle schedule (section 4.2), find the one where `start <= now < end`; offset = `now - start`. Rebuild when the cycle number changes.
-4. Load `channels/<ch>/<videoId>/index.m3u8`, seek to offset, start playing muted.
-5. On video end, or when the clock crosses the next entry's `start`, load the next entry. Preload the next manifest shortly before the boundary to keep the gap small.
-6. Every 30-60 s, compare `video.currentTime` to the clock-derived position; seek if off by more than about 5-10 s.
-7. UI: current title, progress, and the next few entries from the schedule; an unmute button; handle autoplay rejection gracefully.
+1. Learn the server's time with a HEAD request to the page's own origin (the `Date` header) and keep an offset from the local clock. This avoids wrong client clocks, and works even though media is on another origin (reading `Date` from a cross-origin response would need CORS to expose it).
+2. Fetch `channels.json` from `MEDIA_BASE`; pick the channel from the URL hash (`#news-net`), else the last one used (localStorage), else the first. Switching channels (buttons, or up/down arrow keys) fetches that channel's schedule and re-tunes; stale in-flight work is discarded. Arrow keys are ignored while the volume slider has focus.
+3. Fetch `channels/<ch>/schedule.json`, build the concrete entries for the current cycle and the next (section 4.2), find the one where `start <= now < end`; offset = `now - start`. Rebuild when the cycle number changes or the schedule is refreshed (every 10 minutes).
+4. Load `channels/<ch>/<videoId>/index.m3u8`, seek to the offset, start playing muted.
+5. When the clock crosses the next entry's start, load the next entry (a brief gap).
+6. Every 30 s, compare `video.currentTime` to the clock-derived position; seek if off by more than 8 s.
+7. UI: now-playing overlay on the video (channel and show, title), a Mute/Unmute button of fixed width, a volume slider (hidden until the first unmute; hidden on iOS, where programmatic volume is ignored), fullscreen button, a channel button row, and the next three entries as "up next".
 
-Failure handling: if a video fails to load, skip to the next entry and retry with backoff. If the schedule fetch fails, keep playing from the last known schedule.
+`MEDIA_BASE` (from `config.js`) is where `channels.json`, schedules and segments are fetched from; empty means the same origin, which is how local development works.
 
-### 4.4 Hosting
+Failure handling: if a video fails to load, skip to the next entry after 2 s. If a schedule refresh fails, keep playing from the last known schedule.
 
-- **R2** bucket on a custom domain for `channels/*` and `channels.json`. R2 has no egress fees.
-- **Pages** for the static site. It can share the domain, with R2 on a subdomain or path.
-- CORS on the R2 bucket for the site origin.
-- Cache: segments `max-age` long and immutable; manifests moderate; `schedule.json` short (for example 60 s).
+### 4.4 Hosting and deployment
+
+- **R2** bucket, public through a custom hostname (`tv-media.<domain>`), so it is served through Cloudflare's CDN. The rate-limited `r2.dev` development address is disabled. R2 has no egress fees. CORS allows the site origin and `http://localhost:8000`.
+- **Domain:** the domain's DNS was moved to Cloudflare (needed for Worker and R2 custom domains). Existing records (website, mail, verification) were copied as DNS-only, and DNSSEC was turned off before the nameserver switch. Hostnames are one level under the domain, because the free certificate covers one level. Details in `DEPLOY.md` section 6.
+- **Site:** a Worker with static assets (Cloudflare's current replacement for Pages), published by `wrangler deploy` with `dist/` as the assets. `config.js` is generated at deploy time with `MEDIA_BASE`.
+- **`tools/deploy.sh`** reads settings from `~/.tv-app-env` (outside the repo): `media` uploads to R2 with rclone, `site` publishes the Worker, `cors` applies the bucket CORS rule from `SITE_ORIGIN`. Details in `DEPLOY.md`.
+  - Upload order is segments, playlists, schedules, then `channels.json`, so nothing ever points at a missing file.
+  - Cache-Control: segments 30 days, playlists 1 hour, `schedule.json` and `channels.json` 60 s. Content types are set explicitly (`video/mp2t`, `application/vnd.apple.mpegurl`).
+  - wrangler is always run from an empty scratch folder. Run from the repo, recent versions auto-detect the directory as a project and start scanning `public/channels`. `site` also refuses to publish if `dist/` contains a `channels` folder or a file over 2 MB.
 
 ## 5. Cost estimate
 
-- Storage: about $0.015 per GB-month on R2. At 480p (about 0.45 GB per hour), 200 hours is about 90 GB, or about $1.35 per month.
-- Egress: $0 on R2. For reference, a 1 Mbps 480p stream is about 0.45 GB per viewer-hour, which would matter only on a paid-egress provider.
-- Compute: none beyond free-tier Pages. Request volume is the thing to watch against R2 free-tier operation counts; longer segments and CDN caching keep it low.
-- Encode time: a one-time local cost.
+- Storage: about $0.015 per GB-month on R2 beyond the 10 GB free tier. Measured about 0.47 GB per hour of video at 480p, so 200 hours is about 94 GB, or about $1.40 per month.
+- Egress: $0 on R2. For reference, a 480p stream is about 0.45 GB per viewer-hour, which would matter only on a paid-egress provider.
+- Operations: each viewer fetches a segment every few seconds, so read operations scale with viewing hours. They are well inside R2's free tier for personal-scale viewing; watch them if traffic grows.
+- Compute: none beyond the free tier of the static-assets Worker (static asset requests are free).
+- Encode time: a one-time local cost; about 13 hours for 200 hours of video with `--fast --jobs 2` on an M1 (estimate from synthetic benchmarks).
 
 ## 6. Privacy, rights and access
 
-- Content may not be cleared for public distribution, so treat this as personal use:
-  - `<meta name="robots" content="noindex">` and a `robots.txt` that disallows crawling.
-  - Do not link the URL publicly.
-- Make takedown trivial: one command removes a video from R2 and the catalog and regenerates the schedule.
-- If access ever needs limiting, put Cloudflare Access in front of the site and bucket domain. No app changes needed.
+- **Current state:** the site (`tv.<domain>`) and the media hostname are readable by anyone who has the addresses. Only `noindex` protection exists (meta tag, `X-Robots-Tag` header, `robots.txt`), which keeps search engines away but is not access control. Unlisted URLs are the only barrier.
+- Content may not be cleared for public distribution. This is an accepted risk for a personal project; keep the addresses private, and keep the bucket free of anything non-shareable (the whole bucket is public).
+- The `workers.dev` route and Preview URLs of the Worker should be turned off once the custom domain is confirmed working; they serve only the page and cannot load media (CORS allows only the custom origin).
+- Takedown: delete the video's prefix in R2, run `ingest.py --prune`, re-run `schedule.py` and `deploy.sh media`. Cached copies (up to 30 days for segments) may linger until purged.
+- To restrict viewing later: put Cloudflare Access in front of the site hostname and serve media through the same Worker on one hostname (R2 bound to it), removing the public bucket address. This is not built yet.
 
 ## 7. Risks and open items
 
+- **CDN caching of media is unverified:** after moving to the custom hostname, check `cf-cache-status` on segments; add a "cache everything" Cache Rule for the media hostname if they are not cached.
+- **Shared DNS zone:** the domain also carries a website and email, so DNS changes there have wider impact than for this app alone; keep the existing records intact.
+- **Public access to licensed content:** see section 6.
 - **Library changes shift the schedule:** adding or removing videos changes the cycle length, so what is on now jumps once for everyone.
-- **Client clock skew:** mitigated by using the server `Date` header.
-- **Gap between videos:** accepted for v1; preloading reduces it.
-- **Mobile autoplay and background behavior:** muted autoplay works on most browsers, but iOS has quirks (`playsinline` required).
-- **Mixed source quality:** the ingest script should flag odd aspect ratios, very low resolutions, and missing audio.
-- **R2 operation limits:** monitor if traffic grows.
+- **Stale caches after re-encode:** re-encoded videos keep their segment names; edge and browser caches can serve old segments for up to 30 days unless purged.
+- **Mid-ingest uploads:** uploading while ingest runs is safe (re-runs only add files) but can leave orphaned segments of videos that were in progress.
+- **Gap between videos:** accepted for v1.
+- **Mobile autoplay and background behavior:** muted autoplay works on most browsers, but iOS has quirks (`playsinline` is set; the volume slider is hidden there).
+- **Third-party script:** `hls.js` is loaded from a public CDN; vendoring it would remove that dependency.
+- **Mixed source quality:** ingest warns on missing audio, but does not yet flag odd aspect ratios or very low resolutions. Frame rate is forced to 30 fps, which duplicates frames for 24/25 fps sources.
 
 ## 8. Future work
 
-- Seamless transitions: a Cloudflare Worker that emits a rolling live-style HLS manifest with `#EXT-X-DISCONTINUITY` between videos (works as a normal live stream, native on Safari).
-- Curated schedule: fixed time slots, categories, dayparting.
+- Access control: Cloudflare Access plus a Worker serving media on the same hostname.
+- Seamless transitions: a Worker that emits a rolling live-style HLS manifest with `#EXT-X-DISCONTINUITY` between videos (works as a normal live stream, native on Safari).
+- Curated schedule: fixed time slots, show-based scheduling, categories, dayparting.
 - Bumpers and idents between videos to give a TV feel and hide transitions.
-- Full TV-guide view.
-- Captions (WebVTT), multiple audio tracks.
-- Access control via Cloudflare Access.
-- Basic analytics (concurrent viewers) if wanted.
+- Full TV-guide view; fading overlay and controls after inactivity.
+- Cap frame rate at the source rate (max 30) instead of forcing 30; `--threads` and `--preset` ingest options.
+- Captions (WebVTT), multiple audio tracks, a 720p rendition.
+- Vendor `hls.js`; basic analytics (concurrent viewers) if wanted.
 
 ## 9. Milestones
 
-1. **Local prototype:** ingest script for 2-3 videos, generate `schedule.json`, player page served locally. Validate clock-derived seeking and transitions.
-2. **Cloud deploy:** R2 bucket, Pages site, custom domain, cache headers, CORS.
-3. **Full ingest:** encode the whole library; schedule cron; now-playing/up-next UI polish.
-4. **Hardening:** error handling, drift correction, iOS testing, takedown workflow.
+1. **Local prototype:** done. Ingest, schedule, and player served locally.
+2. **Multi-channel:** done. Folder-per-channel ingest with shows, per-channel looping schedules, channel switching.
+3. **Cloud deploy:** done. R2 bucket with CORS, public dev address, static-assets Worker, deploy script and runbook.
+4. **Full ingest:** in progress. Encode the whole library; re-run `schedule.py` and `deploy.sh media` as batches finish.
+5. **Custom domain:** done. DNS moved to Cloudflare, site and media on their own hostnames, `r2.dev` disabled.
+6. **Hardening and access:** confirm CDN caching, turn off `workers.dev`/Preview URLs, access control decision, iOS testing, takedown workflow check.

@@ -2,7 +2,7 @@
 
 Media (HLS segments, playlists, schedules) lives in an **R2** bucket; the player page is a small static site published as a **Worker with static assets** (Cloudflare has merged Pages into Workers; the dashboard's "Create" flow now makes these). The page loads media cross-origin from `MEDIA_BASE` (see `public/config.js`).
 
-This runbook starts with no domain: the bucket is served from its free `r2.dev` address and the site from `workers.dev`. Both are fine for trying it out. A custom domain comes later (section 6).
+Sections 1-5 get you running on free addresses (the bucket on `r2.dev`, the site on `workers.dev`), which is fine for trying it out. Section 6 moves to your own domain, which is the recommended steady state.
 
 > Access: with this setup anyone who has the link can stream everything. `noindex` only keeps search engines away. If any content is licensed, keep the URLs private or put Cloudflare Access in front before sharing.
 
@@ -60,7 +60,7 @@ What `media` uploads, and in what order (so nothing ever points at a missing fil
 
 ## 4. Verify
 
-1. Open your `workers.dev` address. You should see the channel buttons and video.
+1. Open your site address. You should see the channel buttons and video.
 2. In the browser's network tab, check that a `.m3u8` response is `application/vnd.apple.mpegurl` and a `.ts` is `video/mp2t` (Safari's native HLS needs the right type). If they are wrong, tell me; the fix is in `deploy.sh`.
 3. If media fails to load with a CORS error, re-run `tools/deploy.sh cors` and check `SITE_ORIGIN` matches the page address exactly (scheme, no trailing slash).
 
@@ -77,11 +77,24 @@ If you re-encode a video that is already uploaded, its segments keep the same na
 
 To remove a video or channel: delete its prefix in R2 (dashboard, or `rclone purge R2:bucket/channels/<ch>/<path>` with `RCLONE_CONFIG_R2_*` set), delete the source or run `ingest.py --prune`, and re-run `schedule.py`, `deploy.sh media`.
 
-## 6. Adding a custom domain later
+## 6. Custom domain (recommended before sharing)
 
-1. Register a domain (Cloudflare Registrar sells at cost) or move an existing domain's nameservers to Cloudflare.
-2. Bucket, Settings, Custom Domains: add `media.<yourdomain>`. Unlike r2.dev, this is served through Cloudflare's CDN with caching.
-3. Add a custom domain to the site Worker (Worker, Settings, Domains & Routes). Set `SITE_ORIGIN=https://<yourdomain>` in `~/.tv-app-env` and re-run `tools/deploy.sh cors`.
-4. Set `MEDIA_BASE=https://media.<yourdomain>` and run `tools/deploy.sh site`. Nothing else changes.
+Use two hostnames, each one level under your domain: `tv.<yourdomain>` for the site and `tv-media.<yourdomain>` for the bucket. Don't nest them (`media.tv.<yourdomain>`): Cloudflare's free certificate covers only one level of subdomain.
 
-If you later want to restrict viewing, put Cloudflare Access in front of the site hostname. Access in front of a cross-origin media domain is awkward; the cleaner route is serving media through the same Worker on one hostname, with the R2 bucket bound to it. Ask me to build that if you get there.
+1. **The domain's DNS must be managed by Cloudflare.** If it already is, skip to step 2. If it is elsewhere (a registrar's DNS), moving it can break websites and email, so do it in this order:
+   1. Add the domain to Cloudflare (Free plan) and let it scan. Compare against the old DNS records one by one and add anything missing by hand. The scan usually misses MX, SPF, DKIM (`*._domainkey`) and verification CNAMEs. Set every record to **DNS only** (grey cloud), not proxied.
+   2. **Turn off DNSSEC at the registrar first** (a DS record is published if it is on), then wait several hours. Changing nameservers with DNSSEC still on makes the domain stop resolving.
+   3. Switch the nameservers at the registrar to the two Cloudflare gives you.
+   4. Check with `dig` against a few public resolvers (`@1.1.1.1`, `@8.8.8.8`) that NS, A, MX and TXT answers match the old records, and that mail and the old website still work. Optionally re-enable DNSSEC in Cloudflare and add its DS record at the registrar.
+2. **Site:** Worker, Settings, Domains & Routes, Add, Custom domain, `tv.<yourdomain>` (Cloudflare creates the DNS record and certificate).
+3. **Media:** bucket, Settings, Custom Domains, Add, `tv-media.<yourdomain>`.
+4. In `~/.tv-app-env` set:
+   ```
+   export SITE_ORIGIN=https://tv.<yourdomain>
+   export MEDIA_BASE=https://tv-media.<yourdomain>
+   ```
+   then run `tools/deploy.sh cors` and `tools/deploy.sh site`. Nothing needs re-uploading. (`config.js` is cached for 5 minutes, so hard-refresh when testing.)
+5. **Close the old addresses:** `wrangler r2 bucket dev-url disable tv-media` turns off the rate-limited `r2.dev` address. In the Worker's settings, turn off the `workers.dev` route and Preview URLs.
+6. **Check caching** on the media hostname: in the browser's Network tab, a repeated `.ts` request should show `cf-cache-status: HIT`. If it shows `MISS` or `DYNAMIC`, add a Cache Rule ("cache everything") for that hostname.
+
+With the domain on Cloudflare you can later put Cloudflare Access in front of the site hostname. Access in front of a separate media hostname is awkward; the cleaner route is serving media through the same Worker on one hostname, with the R2 bucket bound to it. Ask me to build that if you get there.
