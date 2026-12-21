@@ -19,6 +19,9 @@ const controls = document.getElementById("controls");
 const muteBtn = document.getElementById("mute");
 const volumeEl = document.getElementById("volume");
 const fsBtn = document.getElementById("fs");
+const progressEl = document.getElementById("progress");
+const progressFill = document.getElementById("progress-fill");
+const timeEl = document.getElementById("time");
 
 let channels = [];       // from channels.json
 let channel = null;      // channel currently tuned
@@ -128,6 +131,30 @@ function renderInfo() {
   }));
 }
 
+function formatTime(sec) {
+  sec = Math.max(0, Math.floor(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  const mm = h ? String(m).padStart(2, "0") : String(m);
+  return (h ? h + ":" : "") + mm + ":" + String(s).padStart(2, "0");
+}
+
+// Progress through the current video, from the shared clock (not the player), so it always
+// matches the schedule even while the video is buffering.
+function updateProgress() {
+  if (!current) {
+    progressEl.style.display = "none";
+    timeEl.textContent = "";
+    return;
+  }
+  const total = current.durMs;
+  const elapsed = Math.min(Math.max(now() - current.startMs, 0), total);
+  const pct = total > 0 ? (elapsed / total) * 100 : 0;
+  progressEl.style.display = "";
+  progressFill.style.width = pct.toFixed(2) + "%";
+  progressEl.setAttribute("aria-valuenow", String(Math.round(pct)));
+  timeEl.textContent = `${formatTime(elapsed / 1000)} / ${formatTime(total / 1000)}`;
+}
+
 function stopPlayback() {
   if (hls) { hls.destroy(); hls = null; }
   video.pause();
@@ -163,7 +190,7 @@ function skipOnError(entry, token) {
 }
 
 function tick() {
-  if (!channel || !schedule || !schedule.videos.length || !(schedule.cycleMs > 0)) return;
+  if (!channel || !schedule || !schedule.videos.length || !(schedule.cycleMs > 0)) { updateProgress(); return; }
   const t = now();
   const k = Math.floor((t - schedule.epochMs) / schedule.cycleMs);
   if (k !== windowCycle) {   // first tick, new cycle, or schedule refreshed
@@ -172,13 +199,14 @@ function tick() {
   }
   const shouldBe = findCurrent(t);
   if (!sameEntry(shouldBe, current)) {
-    if (!shouldBe) { current = null; renderInfo(); return; }
+    if (!shouldBe) { current = null; renderInfo(); updateProgress(); return; }
     play(shouldBe, (t - shouldBe.startMs) / 1000);
   } else if (shouldBe !== current) {
     // schedule was refreshed; keep playing, just re-point at the new object
     current = shouldBe;
     renderInfo();
   }
+  updateProgress();
 }
 
 function checkDrift() {

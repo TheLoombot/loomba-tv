@@ -116,7 +116,7 @@ Static page (`index.html`, `player.js`, `config.js`) using `hls.js` from a CDN (
 4. Load `channels/<ch>/<videoId>/index.m3u8`, seek to the offset, start playing muted.
 5. When the clock crosses the next entry's start, load the next entry (a brief gap).
 6. Every 30 s, compare `video.currentTime` to the clock-derived position; seek if off by more than 8 s.
-7. UI: now-playing overlay on the video (channel and show, title), a Mute/Unmute button of fixed width, a volume slider (hidden until the first unmute; hidden on iOS, where programmatic volume is ignored), fullscreen button, a channel button row, and the next three entries as "up next".
+7. UI: now-playing overlay on the video (channel and show, title), a thin progress bar with elapsed/total time for the current video (computed from the shared clock, so it matches the schedule even while buffering), a Mute/Unmute button of fixed width, a volume slider (hidden until the first unmute; hidden on iOS, where programmatic volume is ignored), fullscreen button, a channel button row, and the next three entries as "up next".
 
 `MEDIA_BASE` (from `config.js`) is where `channels.json`, schedules and segments are fetched from; empty means the same origin, which is how local development works.
 

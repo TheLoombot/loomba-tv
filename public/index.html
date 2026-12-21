@@ -25,6 +25,10 @@
   #volume { width: 140px; accent-color: #fff; cursor: pointer; }
   #volume.hidden { display: none; }
   #spacer { flex: 1; }
+  #time { color: #eee; font-size: 13px; font-variant-numeric: tabular-nums; text-shadow: 0 1px 3px #000; }
+  #progress { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(255,255,255,.25);
+              pointer-events: none; }
+  #progress-fill { height: 100%; width: 0; background: #fff; }
   #channels { padding: 10px clamp(16px, 6vw, 96px); background: #111; display: flex; align-items: center;
               gap: 8px; flex-wrap: wrap; border-top: 1px solid #222; }
   #channels.hidden { display: none; }
@@ -49,8 +53,10 @@
       <button id="mute" aria-label="Unmute">Unmute</button>
       <input id="volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">
       <div id="spacer"></div>
+      <span id="time"></span>
       <button id="fs" aria-label="Fullscreen">&#x26F6;</button>
     </div>
+    <div id="progress" role="progressbar" aria-label="Progress through the current video" aria-valuemin="0" aria-valuemax="100"><div id="progress-fill"></div></div>
   </div>
   <div id="channels" class="hidden">
     <div id="channel-buttons"></div>

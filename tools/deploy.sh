@@ -129,9 +129,31 @@ deploy_site() {
   # Run wrangler from an empty scratch folder, not the repo: recent versions auto-detect the
   # current directory as a project and can start scanning it (that would include public/channels).
   # Assets-only Worker: no script, just the files in dist/ served as a static site.
+  # The config keeps workers.dev and Preview URLs OFF: without it, every deploy re-enables both.
+  # The site's custom domain is attached in the dashboard and is not touched by this.
+  [[ "$DIST" != *\"* && "$DIST" != *\\* ]] || { echo "unsupported characters in path: $DIST" >&2; exit 1; }
+  # With workers.dev off, the custom domain is the only way in, so declare it too (SITE_ORIGIN
+  # must be set; it is validated as a plain https origin). Re-attaching an attached domain is a no-op.
+  local routes=""
+  if [[ -n "${SITE_ORIGIN:-}" ]]; then
+    [[ "$SITE_ORIGIN" =~ ^https://[A-Za-z0-9.-]+$ ]] \
+      || { echo "SITE_ORIGIN must be an https origin with no path or trailing slash, got: $SITE_ORIGIN" >&2; exit 1; }
+    routes="  \"routes\": [{ \"pattern\": \"${SITE_ORIGIN#https://}\", \"custom_domain\": true }],"
+  else
+    echo "warning: SITE_ORIGIN not set; deploying without declaring the custom domain" >&2
+  fi
   local scratch; scratch="$(mktemp -d)"
-  ( cd "$scratch" && npx --yes wrangler deploy --name "$WORKER_NAME" --assets "$DIST" \
-      --compatibility-date 2026-12-17 ) \
+  cat > "$scratch/wrangler.jsonc" <<JSON
+{
+  "name": "$WORKER_NAME",
+  "compatibility_date": "2026-12-17",
+  "workers_dev": false,
+  "preview_urls": false,
+${routes}
+  "assets": { "directory": "$DIST" }
+}
+JSON
+  ( cd "$scratch" && npx --yes wrangler deploy --config "$scratch/wrangler.jsonc" ) \
     && rm -rf "$scratch" || { rm -rf "$scratch"; exit 1; }
 }
 
