@@ -1,50 +1,58 @@
 #!/usr/bin/env python3
-"""Generate public/schedule.json from public/catalog.json.
+"""Generate channels/<channel>/schedule.json for every channel (or one).
 
-Shuffle with no repeats until every video has played once, then reshuffle.
-Usage: tools/schedule.py [--days 30] [--seed N]
+A schedule is a single cycle: the channel's videos plus a fixed epoch. The player
+loops it forever and reshuffles every cycle with a seeded shuffle, so all viewers
+see the same order and the file never expires. Re-run this only when the library
+changes (adding/removing videos changes the cycle length, so "now playing" jumps).
+
+Usage: tools/schedule.py [--channel ID] [--epoch 2026-01-01T00:00:00Z] [--out DIR]
 """
-import argparse, json, random
-from datetime import datetime, timedelta, timezone
+import argparse, json
+from datetime import datetime, timezone
 from pathlib import Path
 
-PUBLIC = Path(__file__).resolve().parent.parent / "public"
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_EPOCH = "2026-01-01T00:00:00Z"
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--days", type=int, default=30)
-    ap.add_argument("--seed", type=int, default=None)
+    ap = argparse.ArgumentParser(usage=__doc__)
+    ap.add_argument("--channel", help="channel id (default: all)")
+    ap.add_argument("--epoch", help=f"cycle 0 starts here (default: keep existing, else {DEFAULT_EPOCH})")
+    ap.add_argument("--out", type=Path, default=ROOT / "public")
     args = ap.parse_args()
 
-    videos = json.loads((PUBLIC / "catalog.json").read_text())["videos"]
-    if not videos:
-        raise SystemExit("catalog is empty; run tools/ingest.py first")
-    rng = random.Random(args.seed)
+    cats = sorted((args.out / "channels").glob("*/catalog.json"))
+    if args.channel:
+        cats = [c for c in cats if c.parent.name == args.channel]
+        if not cats:
+            raise SystemExit(f"no such channel: {args.channel}")
+    if not cats:
+        raise SystemExit("no channels found; run tools/ingest.py first")
 
-    # Start at the top of the current hour so the schedule always covers "now".
-    now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
-    end = now + timedelta(days=args.days)
-    t, entries, last = now, [], None
-    while t < end:
-        order = videos[:]
-        rng.shuffle(order)
-        if last and len(order) > 1 and order[0]["id"] == last:
-            order[0], order[1] = order[1], order[0]  # avoid back-to-back repeat across cycles
-        for v in order:
-            entries.append({
-                "videoId": v["id"], "title": v["title"],
-                "start": t.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
-                "durationSec": v["durationSec"],
-            })
-            t += timedelta(seconds=v["durationSec"])
-            last = v["id"]
-            if t >= end:
-                break
+    for cat_path in cats:
+        ch = cat_path.parent
+        videos = json.loads(cat_path.read_text())["videos"]
+        if not videos:
+            print(f"{ch.name}: empty catalog, skipped")
+            continue
+        sched_path = ch / "schedule.json"
+        epoch = args.epoch
+        if not epoch and sched_path.exists():
+            epoch = json.loads(sched_path.read_text()).get("epoch")  # keep it stable across regenerations
+        epoch = epoch or DEFAULT_EPOCH
+        datetime.fromisoformat(epoch.replace("Z", "+00:00"))  # validate
 
-    out = {"generatedAt": datetime.now(timezone.utc).isoformat(), "entries": entries}
-    (PUBLIC / "schedule.json").write_text(json.dumps(out, indent=2))
-    print(f"wrote {len(entries)} entries covering {args.days} days")
+        out = {
+            "generatedAt": datetime.now(timezone.utc).isoformat(),
+            "epoch": epoch,
+            "videos": [{"videoId": v["id"], "title": v["title"], "show": v.get("show"),
+                        "durationSec": v["durationSec"]} for v in sorted(videos, key=lambda v: v["id"])],
+        }
+        sched_path.write_text(json.dumps(out, indent=2))
+        hours = sum(v["durationSec"] for v in videos) / 3600
+        print(f"{ch.name}: {len(videos)} videos, {hours:.2f}-hour cycle")
 
 
 if __name__ == "__main__":

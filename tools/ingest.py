@@ -1,23 +1,37 @@
 #!/usr/bin/env python3
-"""Encode source videos to 480p HLS and register them in public/catalog.json.
+"""Encode videos to 480p HLS, organized by channel, and register them in catalogs.
 
-Usage: tools/ingest.py [--fast] [--jobs N] <file> [<file> ...]
+Usage: tools/ingest.py [options] <channel-dir | name=channel-dir> [...]
 
-  --fast    use the Apple hardware encoder (h264_videotoolbox) and hardware
-            decode; much faster, slightly less efficient per bit.
-  --jobs N  encode N files at once (helps with libx264; little gain with --fast).
+Each channel directory is searched recursively for videos. The folder layout is
+preserved in the output: the first folder inside a channel is its "show".
+
+  public/channels/<channel>/<folders...>/<video>/index.m3u8
+  public/channels/<channel>/catalog.json
+  public/channels.json
+
+Options:
+  --fast      use the Apple hardware encoder (h264_videotoolbox); much faster,
+              slightly less efficient per bit.
+  --jobs N    encode N files at once.
+  --prune     remove catalog entries and output for sources that no longer exist.
+  --out DIR   output root (default: <repo>/public).
+
+Re-running is incremental: files whose path, size and mtime are unchanged are skipped.
 """
-import argparse, hashlib, json, subprocess, sys, time
+import argparse, hashlib, json, re, shutil, subprocess, sys, time, unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PUBLIC = ROOT / "public"
-CATALOG = PUBLIC / "catalog.json"
+VIDEO_EXTS = {".mp4", ".m4v", ".mkv", ".mov", ".avi", ".webm", ".wmv", ".flv",
+              ".mpg", ".mpeg", ".ts", ".m2ts", ".mts", ".3gp", ".ogv"}
 
 
-def load_catalog():
-    return json.loads(CATALOG.read_text()) if CATALOG.exists() else {"videos": []}
+def slug(text):
+    s = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    s = re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")
+    return s or "u-" + hashlib.sha1(text.encode()).hexdigest()[:6]
 
 
 def probe_duration(src):
@@ -48,10 +62,11 @@ def video_args(fast):
                      "-sc_threshold", "0"]
 
 
-def encode(src, vid, fast):
-    """Run ffmpeg for one file. Returns the catalog entry. Safe to call concurrently."""
-    out_dir = PUBLIC / "videos" / vid
-    out_dir.mkdir(parents=True, exist_ok=True)
+def encode(src, out_dir, fast):
+    """Run ffmpeg for one file into out_dir. Returns duration. Safe to run concurrently."""
+    if out_dir.exists():
+        shutil.rmtree(out_dir)  # stale output from an earlier version of this file
+    out_dir.mkdir(parents=True)
     duration = probe_duration(src)
     cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y"]
     if fast:
@@ -66,42 +81,150 @@ def encode(src, vid, fast):
             "-hls_segment_filename", str(out_dir / "seg_%05d.ts"),
             str(out_dir / "index.m3u8")]
     t0 = time.time()
-    subprocess.run(cmd, check=True)
+    try:
+        subprocess.run(cmd, check=True)
+    except BaseException:
+        shutil.rmtree(out_dir, ignore_errors=True)
+        raise
     took = time.time() - t0
     print(f"done {src.name}: {duration:.0f}s of video in {took:.1f}s ({duration / took:.1f}x realtime)")
-    return {"id": vid, "title": src.stem, "durationSec": round(duration, 2)}
+    return duration
+
+
+def scan_channel(root):
+    """Yield (relative_path, absolute_path) for every video under root, sorted."""
+    for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root)
+        if any(part.startswith(".") for part in rel.parts):
+            continue
+        if p.is_file() and p.suffix.lower() in VIDEO_EXTS:
+            yield rel, p
+
+
+def assign_ids(rels):
+    """Map each relative source path to a unique, URL-safe id mirroring the folder layout."""
+    ids, used = {}, set()
+    for rel in rels:
+        base = "/".join([slug(part) for part in rel.parent.parts] + [slug(rel.stem)])
+        vid = base
+        if vid in used:  # same slug from a different file (e.g. "Ep 1" vs "ep-1", or .mkv vs .mp4)
+            vid = base + "-" + hashlib.sha1(str(rel).encode()).hexdigest()[:6]
+        used.add(vid)
+        ids[rel] = vid
+    return ids
+
+
+def read_json(path, default):
+    return json.loads(path.read_text()) if path.exists() else default
+
+
+def write_channels_index(out_root):
+    channels = []
+    for cat_path in sorted((out_root / "channels").glob("*/catalog.json")):
+        cat = json.loads(cat_path.read_text())
+        vids = cat["videos"]
+        channels.append({"id": cat_path.parent.name, "name": cat["name"],
+                         "videoCount": len(vids),
+                         "totalSec": round(sum(v["durationSec"] for v in vids), 2)})
+    (out_root / "channels.json").write_text(json.dumps({"channels": channels}, indent=2))
+
+
+def parse_source(arg):
+    name, sep, path = arg.partition("=")
+    if sep and not Path(arg).exists():
+        root = Path(path).expanduser()
+    else:
+        name, root = None, Path(arg).expanduser()
+    root = root.resolve()
+    if not root.is_dir():
+        sys.exit(f"not a directory: {root}")
+    return (name or root.name), root
 
 
 def main():
     ap = argparse.ArgumentParser(usage=__doc__)
-    ap.add_argument("files", nargs="+")
+    ap.add_argument("sources", nargs="+")
     ap.add_argument("--fast", action="store_true")
     ap.add_argument("--jobs", type=int, default=1)
+    ap.add_argument("--prune", action="store_true")
+    ap.add_argument("--out", type=Path, default=ROOT / "public")
     args = ap.parse_args()
+    out_root = args.out.resolve()
 
-    catalog = load_catalog()
-    todo = []
-    for f in args.files:
-        src = Path(f).resolve()
-        vid = hashlib.sha1(src.name.encode()).hexdigest()[:10]
-        if any(v["id"] == vid for v in catalog["videos"]):
-            print(f"skip (already ingested): {src.name}")
-        else:
-            todo.append((src, vid))
+    seen = {}
+    jobs, catalogs, failed = [], {}, []
+    for arg in args.sources:
+        name, root = parse_source(arg)
+        ch = slug(name)
+        if ch in seen:
+            sys.exit(f"two sources map to channel '{ch}': {seen[ch]} and {root}")
+        seen[ch] = root
+        cat_path = out_root / "channels" / ch / "catalog.json"
+        cat = read_json(cat_path, {"name": name, "videos": []})
+        cat["name"] = name
+        catalogs[ch] = (cat_path, cat)
+        by_source = {v["source"]: v for v in cat["videos"]}
 
-    failed = []
+        found = dict(scan_channel(root))
+        ids = assign_ids(list(found))
+        for rel, p in found.items():
+            st = p.stat()
+            old = by_source.get(str(rel))
+            out_dir = out_root / "channels" / ch / ids[rel]
+            if (old and old["size"] == st.st_size and old["mtime"] == int(st.st_mtime)
+                    and (out_dir / "index.m3u8").exists()):
+                continue
+            jobs.append((ch, rel, p, ids[rel], out_dir, st))
+        found_strs = {str(r) for r in found}
+        for s in [s for s in by_source if s not in found_strs]:
+            if args.prune:
+                v = by_source[s]
+                shutil.rmtree(out_root / "channels" / ch / v["id"], ignore_errors=True)
+                cat["videos"].remove(v)
+                print(f"pruned: {ch}/{s}")
+            else:
+                print(f"missing source (use --prune to remove): {ch}/{s}")
+        print(f"channel '{name}': {len(found)} videos found, "
+              f"{sum(1 for j in jobs if j[0] == ch)} to encode")
+
+    def run(job):
+        ch, rel, p, vid, out_dir, st = job
+        duration = encode(p, out_dir, args.fast)
+        show = rel.parts[0] if len(rel.parts) > 1 else None
+        return ch, {"id": vid, "title": rel.stem, "show": show,
+                    "path": list(rel.parent.parts), "source": str(rel),
+                    "size": st.st_size, "mtime": int(st.st_mtime),
+                    "durationSec": round(duration, 2)}
+
+    def save(ch):
+        cat_path, cat = catalogs[ch]
+        cat["videos"].sort(key=lambda v: v["source"])
+        cat_path.parent.mkdir(parents=True, exist_ok=True)
+        cat_path.write_text(json.dumps(cat, indent=2))
+        write_channels_index(out_root)  # keep the channel list usable while a long run is in progress
+
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-        futures = {pool.submit(encode, src, vid, args.fast): src for src, vid in todo}
+        futures = {pool.submit(run, j): j for j in jobs}
         for fut in as_completed(futures):
+            ch, rel = futures[fut][0], futures[fut][1]
             try:
-                catalog["videos"].append(fut.result())
-                CATALOG.write_text(json.dumps(catalog, indent=2))  # only main thread writes
+                _, entry = fut.result()
             except Exception as e:
-                failed.append(futures[fut].name)
-                print(f"FAILED {futures[fut].name}: {e}", file=sys.stderr)
+                failed.append(f"{ch}/{rel}")
+                print(f"FAILED {ch}/{rel}: {e}", file=sys.stderr)
+                continue
+            cat = catalogs[ch][1]
+            cat["videos"] = [v for v in cat["videos"] if v["source"] != entry["source"]]
+            cat["videos"].append(entry)
+            save(ch)  # only the main thread writes
 
-    total = sum(v["durationSec"] for v in catalog["videos"]) / 3600
-    print(f"catalog: {len(catalog['videos'])} videos, {total:.2f} hours")
+    for ch in catalogs:
+        save(ch)
+    write_channels_index(out_root)
+
+    for ch, (_, cat) in catalogs.items():
+        hours = sum(v["durationSec"] for v in cat["videos"]) / 3600
+        print(f"{ch}: {len(cat['videos'])} videos, {hours:.2f} hours")
     if failed:
         sys.exit(f"{len(failed)} failed: {', '.join(failed)}")
 

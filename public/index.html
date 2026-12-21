@@ -25,6 +25,15 @@
   #volume { width: 140px; accent-color: #fff; cursor: pointer; }
   #volume.hidden { display: none; }
   #spacer { flex: 1; }
+  #channels { padding: 10px clamp(16px, 6vw, 96px); background: #111; display: flex; align-items: center;
+              gap: 8px; flex-wrap: wrap; border-top: 1px solid #222; }
+  #channels.hidden { display: none; }
+  #channel-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+  #channel-buttons button { background: #222; color: #ddd; border: 1px solid #333; border-radius: 6px;
+                            padding: 8px 14px; font-size: 14px; cursor: pointer; }
+  #channel-buttons button:hover { background: #2c2c2c; }
+  #channel-buttons button.active { background: #fff; color: #000; border-color: #fff; font-weight: 600; }
+  #channels .hint { color: #777; font-size: 12px; margin-left: 4px; }
   #info { padding: 12px clamp(16px, 6vw, 96px); background: #111; display: flex; gap: 32px; flex-wrap: wrap; }
   #info h2 { margin: 0 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: #888; }
   #next div { color: #bbb; }
@@ -35,13 +44,17 @@
 <div id="wrap">
   <div id="stage">
     <video id="v" muted autoplay playsinline></video>
-    <div id="title"><div class="label">Now playing</div><div class="name" id="overlay-name"></div></div>
+    <div id="title"><div class="label" id="overlay-label"></div><div class="name" id="overlay-name"></div></div>
     <div id="controls" class="pre-unmute">
       <button id="mute" aria-label="Unmute">Unmute</button>
       <input id="volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">
       <div id="spacer"></div>
       <button id="fs" aria-label="Fullscreen">&#x26F6;</button>
     </div>
+  </div>
+  <div id="channels" class="hidden">
+    <div id="channel-buttons"></div>
+    <span class="hint">↑ ↓ to change channel</span>
   </div>
   <div id="info">
     <div><h2>Up next</h2><div id="next"></div></div>

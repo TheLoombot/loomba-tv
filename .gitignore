@@ -1,5 +1,7 @@
 # Generated media and data (large / personal); rebuild with tools/ingest.py and tools/schedule.py
 public/videos/
+public/channels/
+public/channels.json
 public/catalog.json
 public/schedule.json
 __pycache__/

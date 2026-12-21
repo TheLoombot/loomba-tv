@@ -1,4 +1,4 @@
-// Client-side "live channel": the wall clock + schedule.json decide what plays.
+// Client-side "live channels": the wall clock + each channel's schedule.json decide what plays.
 const DRIFT_TOLERANCE_SEC = 8;   // seek if we are further off than this
 const DRIFT_CHECK_MS = 30000;
 const SCHEDULE_REFRESH_MS = 10 * 60 * 1000;
@@ -7,29 +7,90 @@ const UP_NEXT_COUNT = 3;
 const video = document.getElementById("v");
 const nextEl = document.getElementById("next");
 const statusEl = document.getElementById("status");
+const overlayLabel = document.getElementById("overlay-label");
 const overlayName = document.getElementById("overlay-name");
+const channelBar = document.getElementById("channels");
+const channelButtons = document.getElementById("channel-buttons");
 const controls = document.getElementById("controls");
 const muteBtn = document.getElementById("mute");
 const volumeEl = document.getElementById("volume");
 const fsBtn = document.getElementById("fs");
 
-let entries = [];        // schedule entries with parsed start/end (ms)
+let channels = [];       // from channels.json
+let channel = null;      // channel currently tuned
+let schedule = null;     // { epochMs, videos (sorted by id), cycleMs } for the tuned channel
+let entries = [];        // concrete entries (with absolute startMs/endMs) for cycle windowCycle and the next
+let windowCycle = null;  // which cycle `entries` was built for
 let clockOffsetMs = 0;   // server time - local time, from the Date header
 let current = null;      // entry currently loaded
 let hls = null;
+let tuneToken = 0;       // bumped on every channel change so stale async work can bail out
 
 const now = () => Date.now() + clockOffsetMs;
+const sameEntry = (a, b) => !!(a && b && a.startMs === b.startMs && a.videoId === b.videoId);
 
-async function loadSchedule() {
-  const res = await fetch("schedule.json", { cache: "no-cache" });
+async function fetchSchedule(channelId) {
+  const res = await fetch(`channels/${channelId}/schedule.json`, { cache: "no-cache" });
   if (!res.ok) throw new Error("schedule fetch failed: " + res.status);
   const dateHeader = res.headers.get("Date");
   if (dateHeader) clockOffsetMs = new Date(dateHeader).getTime() - Date.now();
   const data = await res.json();
-  entries = data.entries.map(e => {
-    const start = Date.parse(e.start);
-    return { ...e, startMs: start, endMs: start + e.durationSec * 1000 };
-  });
+  // Sort by id so the order never depends on how the file happens to be written.
+  const videos = data.videos
+    .map(v => ({ ...v, durMs: Math.round(v.durationSec * 1000) }))
+    .sort((a, b) => (a.videoId < b.videoId ? -1 : a.videoId > b.videoId ? 1 : 0));
+  return { epochMs: Date.parse(data.epoch), videos,
+           cycleMs: videos.reduce((sum, v) => sum + v.durMs, 0) };
+}
+
+// ---- deterministic per-cycle shuffle (every viewer computes the same order) ----
+function hashString(str) {              // FNV-1a, 32-bit
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return h >>> 0;
+}
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function rawOrder(videos, channelId, k) {
+  const rand = mulberry32((hashString(channelId) + Math.imul(k + 1, 0x9E3779B1)) >>> 0);
+  const order = videos.slice();
+  for (let i = order.length - 1; i > 0; i--) {   // Fisher-Yates
+    const j = Math.floor(rand() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  return order;
+}
+
+// Order of cycle k. Avoids the same video playing twice in a row across the cycle boundary.
+function cycleOrder(videos, channelId, k) {
+  if (videos.length <= 2) return videos.slice();   // 2 videos simply alternate
+  const order = rawOrder(videos, channelId, k);
+  const prevRaw = rawOrder(videos, channelId, k - 1);
+  const prevLast = prevRaw[prevRaw.length - 1];  // swaps only touch slots 0 and 1, so last is stable
+  if (order[0].videoId === prevLast.videoId) [order[0], order[1]] = [order[1], order[0]];
+  return order;
+}
+
+function buildEntries(sched, channelId, k) {
+  const out = [];
+  for (const kk of [k, k + 1]) {
+    let t = sched.epochMs + kk * sched.cycleMs;
+    for (const v of cycleOrder(sched.videos, channelId, kk)) {
+      out.push({ ...v, startMs: t, endMs: t + v.durMs });
+      t += v.durMs;
+    }
+  }
+  return out;
 }
 
 function findCurrent(t) {
@@ -37,28 +98,43 @@ function findCurrent(t) {
 }
 
 function renderInfo() {
-  if (!current) { overlayName.textContent = "Off air"; nextEl.textContent = ""; return; }
+  const chName = channel ? channel.name : "";
+  if (!current) {
+    overlayLabel.textContent = chName;
+    overlayName.textContent = "Off air";
+    nextEl.textContent = "";
+    return;
+  }
+  overlayLabel.textContent = current.show ? `${chName} · ${current.show}` : chName;
   overlayName.textContent = current.title;
   const idx = entries.indexOf(current);
   nextEl.replaceChildren(...entries.slice(idx + 1, idx + 1 + UP_NEXT_COUNT).map(e => {
     const d = document.createElement("div");
     const time = new Date(e.startMs).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    d.textContent = `${time}  ${e.title}`;
+    d.textContent = `${time}  ${e.show ? e.show + " — " : ""}${e.title}`;
     return d;
   }));
+}
+
+function stopPlayback() {
+  if (hls) { hls.destroy(); hls = null; }
+  video.pause();
+  video.removeAttribute("src");
+  video.load();
 }
 
 function play(entry, offsetSec) {
   current = entry;
   statusEl.textContent = "";
   renderInfo();
-  const src = `videos/${entry.videoId}/index.m3u8`;
+  const token = tuneToken;
+  const src = `channels/${channel.id}/${entry.videoId}/index.m3u8`;
   if (hls) { hls.destroy(); hls = null; }
   if (window.Hls && Hls.isSupported()) {
     hls = new Hls({ startPosition: offsetSec });
     hls.loadSource(src);
     hls.attachMedia(video);
-    hls.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) skipOnError(entry); });
+    hls.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) skipOnError(entry, token); });
   } else {
     // Safari: native HLS
     video.src = src;
@@ -67,17 +143,22 @@ function play(entry, offsetSec) {
   video.play().catch(() => { /* autoplay blocked; muted should normally pass */ });
 }
 
-function skipOnError(entry) {
+function skipOnError(entry, token) {
   statusEl.textContent = "Playback problem; moving on…";
-  const idx = entries.indexOf(entry);
+  const idx = entries.findIndex(e => sameEntry(e, entry));
   const next = entries[idx + 1];
-  if (next) setTimeout(() => play(next, 0), 2000);
+  if (next) setTimeout(() => { if (token === tuneToken) play(next, 0); }, 2000);
 }
 
 function tick() {
+  if (!channel || !schedule || !schedule.videos.length || !(schedule.cycleMs > 0)) return;
   const t = now();
+  const k = Math.floor((t - schedule.epochMs) / schedule.cycleMs);
+  if (k !== windowCycle) {   // first tick, new cycle, or schedule refreshed
+    entries = buildEntries(schedule, channel.id, k);
+    windowCycle = k;
+  }
   const shouldBe = findCurrent(t);
-  const sameEntry = (a, b) => a && b && a.startMs === b.startMs && a.videoId === b.videoId;
   if (!sameEntry(shouldBe, current)) {
     if (!shouldBe) { current = null; renderInfo(); return; }
     play(shouldBe, (t - shouldBe.startMs) / 1000);
@@ -95,6 +176,79 @@ function checkDrift() {
       expected < current.durationSec) {
     video.currentTime = expected;
   }
+}
+
+// ---- channels ----
+function renderChannelButtons() {
+  channelButtons.replaceChildren(...channels.map(c => {
+    const b = document.createElement("button");
+    b.textContent = c.name;
+    b.dataset.id = c.id;
+    b.addEventListener("click", () => tune(c.id));
+    return b;
+  }));
+  channelBar.classList.toggle("hidden", channels.length < 2);
+  highlightChannel();
+}
+
+function highlightChannel() {
+  for (const b of channelButtons.children) {
+    const active = channel && b.dataset.id === channel.id;
+    b.classList.toggle("active", !!active);
+    b.setAttribute("aria-pressed", String(!!active));
+  }
+}
+
+async function tune(channelId) {
+  const target = channels.find(c => c.id === channelId);
+  if (!target) return;
+  if (channel && channel.id === target.id) return;
+  const token = ++tuneToken;
+  channel = target;
+  current = null;
+  schedule = null;
+  entries = [];
+  windowCycle = null;
+  stopPlayback();
+  statusEl.textContent = "";
+  localStorage.setItem("channel", target.id);
+  if (location.hash !== "#" + target.id) history.replaceState(null, "", "#" + target.id);
+  highlightChannel();
+  renderInfo();
+  try {
+    const loaded = await fetchSchedule(target.id);
+    if (token !== tuneToken) return;   // viewer already moved on
+    schedule = loaded;
+    tick();
+  } catch (e) {
+    if (token !== tuneToken) return;
+    statusEl.textContent = "Could not load schedule.";
+    console.error(e);
+  }
+}
+
+function stepChannel(delta) {
+  if (channels.length < 2) return;
+  const i = channel ? channels.findIndex(c => c.id === channel.id) : 0;
+  tune(channels[(i + delta + channels.length) % channels.length].id);
+}
+
+document.addEventListener("keydown", e => {
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (e.target && e.target.tagName === "INPUT") return;   // let the volume slider keep its arrow keys
+  if (e.key === "ArrowUp") { e.preventDefault(); stepChannel(-1); }
+  else if (e.key === "ArrowDown") { e.preventDefault(); stepChannel(1); }
+});
+
+window.addEventListener("hashchange", () => tune(location.hash.slice(1)));
+
+async function refreshSchedule() {
+  if (!channel) return;
+  const token = tuneToken, id = channel.id;
+  try {
+    const loaded = await fetchSchedule(id);
+    if (token === tuneToken) { schedule = loaded; windowCycle = null; }  // rebuilt on next tick
+  } catch (e) { console.error(e); }
 }
 
 // ---- volume / mute controls ----
@@ -150,14 +304,19 @@ syncControls();
 
 (async function main() {
   try {
-    await loadSchedule();
+    const res = await fetch("channels.json", { cache: "no-cache" });
+    if (!res.ok) throw new Error("channels fetch failed: " + res.status);
+    channels = (await res.json()).channels.filter(c => c.videoCount > 0);
   } catch (e) {
-    statusEl.textContent = "Could not load schedule.";
+    statusEl.textContent = "Could not load channels.";
     console.error(e);
     return;
   }
-  tick();
+  if (!channels.length) { statusEl.textContent = "No channels yet."; return; }
+  renderChannelButtons();
+  const wanted = location.hash.slice(1) || localStorage.getItem("channel");
+  await tune(channels.some(c => c.id === wanted) ? wanted : channels[0].id);
   setInterval(tick, 1000);
   setInterval(checkDrift, DRIFT_CHECK_MS);
-  setInterval(() => loadSchedule().catch(console.error), SCHEDULE_REFRESH_MS);
+  setInterval(refreshSchedule, SCHEDULE_REFRESH_MS);
 })();
