@@ -16,6 +16,25 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_EPOCH = "2026-01-01T00:00:00Z"
 
 
+def human(n):
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1000 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.2f} {unit}"
+        n /= 1000
+
+
+def encoded_size(ch_dir, videos):
+    """Bytes of encoded output (segments + playlist) for the given catalog videos."""
+    total, missing = 0, 0
+    for v in videos:
+        d = ch_dir / v["id"]
+        if not d.is_dir():
+            missing += 1
+            continue
+        total += sum(f.stat().st_size for f in d.iterdir() if f.is_file())
+    return total, missing
+
+
 def main():
     ap = argparse.ArgumentParser(usage=__doc__)
     ap.add_argument("--channel", help="channel id (default: all)")
@@ -31,6 +50,7 @@ def main():
     if not cats:
         raise SystemExit("no channels found; run tools/ingest.py first")
 
+    grand = {"videos": 0, "sec": 0.0, "encoded": 0, "source": 0}
     for cat_path in cats:
         ch = cat_path.parent
         videos = json.loads(cat_path.read_text())["videos"]
@@ -51,8 +71,19 @@ def main():
                         "durationSec": v["durationSec"]} for v in sorted(videos, key=lambda v: v["id"])],
         }
         sched_path.write_text(json.dumps(out, indent=2))
-        hours = sum(v["durationSec"] for v in videos) / 3600
-        print(f"{ch.name}: {len(videos)} videos, {hours:.2f}-hour cycle")
+        sec = sum(v["durationSec"] for v in videos)
+        encoded, missing = encoded_size(ch, videos)
+        source = sum(v.get("size", 0) for v in videos)
+        print(f"{ch.name}: {len(videos)} videos, {sec / 3600:.2f}-hour cycle, "
+              f"{human(encoded)} encoded (sources: {human(source)})")
+        if missing:
+            print(f"  warning: {missing} video(s) in the catalog have no encoded output on disk")
+        grand["videos"] += len(videos); grand["sec"] += sec
+        grand["encoded"] += encoded; grand["source"] += source
+
+    if grand["videos"]:
+        print(f"total: {grand['videos']} videos, {grand['sec'] / 3600:.2f} hours, "
+              f"{human(grand['encoded'])} encoded (sources: {human(grand['source'])})")
 
 
 if __name__ == "__main__":
