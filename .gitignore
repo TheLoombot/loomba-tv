@@ -6,3 +6,6 @@ public/catalog.json
 public/schedule.json
 __pycache__/
 .DS_Store
+dist/
+.env
+.env.*

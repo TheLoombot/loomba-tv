@@ -4,6 +4,10 @@ const DRIFT_CHECK_MS = 30000;
 const SCHEDULE_REFRESH_MS = 10 * 60 * 1000;
 const UP_NEXT_COUNT = 3;
 
+// Where channels.json, schedules and video segments live (see config.js). Empty = same origin.
+const MEDIA_BASE = String(window.MEDIA_BASE || "").replace(/\/+$/, "");
+const media = path => (MEDIA_BASE ? MEDIA_BASE + "/" : "") + path;
+
 const video = document.getElementById("v");
 const nextEl = document.getElementById("next");
 const statusEl = document.getElementById("status");
@@ -29,11 +33,19 @@ let tuneToken = 0;       // bumped on every channel change so stale async work c
 const now = () => Date.now() + clockOffsetMs;
 const sameEntry = (a, b) => !!(a && b && a.startMs === b.startMs && a.videoId === b.videoId);
 
+// Learn the server's idea of "now" from this page's own origin. Reading the Date header of a
+// cross-origin media response would need CORS to expose it, so we ask the page's host instead.
+async function syncClock() {
+  try {
+    const res = await fetch(location.pathname, { method: "HEAD", cache: "no-store" });
+    const dateHeader = res.headers.get("Date");
+    if (dateHeader) clockOffsetMs = new Date(dateHeader).getTime() - Date.now();
+  } catch (e) { /* fall back to the local clock */ }
+}
+
 async function fetchSchedule(channelId) {
-  const res = await fetch(`channels/${channelId}/schedule.json`, { cache: "no-cache" });
+  const res = await fetch(media(`channels/${channelId}/schedule.json`), { cache: "no-cache" });
   if (!res.ok) throw new Error("schedule fetch failed: " + res.status);
-  const dateHeader = res.headers.get("Date");
-  if (dateHeader) clockOffsetMs = new Date(dateHeader).getTime() - Date.now();
   const data = await res.json();
   // Sort by id so the order never depends on how the file happens to be written.
   const videos = data.videos
@@ -128,7 +140,7 @@ function play(entry, offsetSec) {
   statusEl.textContent = "";
   renderInfo();
   const token = tuneToken;
-  const src = `channels/${channel.id}/${entry.videoId}/index.m3u8`;
+  const src = media(`channels/${channel.id}/${entry.videoId}/index.m3u8`);
   if (hls) { hls.destroy(); hls = null; }
   if (window.Hls && Hls.isSupported()) {
     hls = new Hls({ startPosition: offsetSec });
@@ -303,8 +315,9 @@ fsBtn.addEventListener("click", () => {
 syncControls();
 
 (async function main() {
+  await syncClock();
   try {
-    const res = await fetch("channels.json", { cache: "no-cache" });
+    const res = await fetch(media("channels.json"), { cache: "no-cache" });
     if (!res.ok) throw new Error("channels fetch failed: " + res.status);
     channels = (await res.json()).channels.filter(c => c.videoCount > 0);
   } catch (e) {
@@ -319,4 +332,5 @@ syncControls();
   setInterval(tick, 1000);
   setInterval(checkDrift, DRIFT_CHECK_MS);
   setInterval(refreshSchedule, SCHEDULE_REFRESH_MS);
+  setInterval(syncClock, SCHEDULE_REFRESH_MS);
 })();

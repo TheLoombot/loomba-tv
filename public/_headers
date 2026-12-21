@@ -1,0 +1,9 @@
+/*
+  X-Robots-Tag: noindex, nofollow
+  Referrer-Policy: no-referrer
+/index.html
+  Cache-Control: public, max-age=60
+/player.js
+  Cache-Control: public, max-age=300
+/config.js
+  Cache-Control: public, max-age=300
