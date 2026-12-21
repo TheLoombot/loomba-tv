@@ -17,6 +17,10 @@
 # Only playable output is uploaded (segments, playlists, schedules, channels.json).
 # catalog.json holds local source paths and is never uploaded. Nothing is ever deleted
 # remotely; remove a channel or video with `rclone purge`/`delete` yourself.
+# Everything below is one brace group, so bash reads the whole script before running any of it.
+# (Bash normally reads a script as it goes, so editing this file during a long upload would
+# make the running copy fail with a bogus syntax error.)
+{
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -190,3 +194,5 @@ case "$cmd" in
   all)   deploy_media; deploy_site ;;
   *) sed -n '2,20p' "$0"; exit 2 ;;
 esac
+exit
+}
