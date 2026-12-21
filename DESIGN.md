@@ -114,7 +114,7 @@ Static page (`index.html`, `player.js`, `config.js`) using `hls.js` from a CDN (
 2. Fetch `channels.json` from `MEDIA_BASE`; pick the channel from the URL hash (`#news-net`), else the last one used (localStorage), else the first. Switching channels (buttons, or up/down arrow keys) fetches that channel's schedule and re-tunes; stale in-flight work is discarded. Arrow keys are ignored while the volume slider has focus.
 3. Fetch `channels/<ch>/schedule.json`, build the concrete entries for the current cycle and the next (section 4.2), find the one where `start <= now < end`; offset = `now - start`. Rebuild when the cycle number changes or the schedule is refreshed (every 10 minutes).
 4. Load `channels/<ch>/<videoId>/index.m3u8`, seek to the offset, start playing muted.
-5. When the clock crosses the next entry's start, load the next entry (a brief gap).
+5. About 30 seconds before the next entry starts, prefetch its playlist and first three segments (a warm-up that lands in the browser cache and Cloudflare's edge cache). When the clock crosses the next entry's start, load it; the load is then mostly cache hits. Once the first frame plays, the player logs the time taken and how far behind the clock it started, and if it is more than 2 seconds behind it seeks forward to match the clock. Remaining gap is the hls.js start-up, around a second when warm; a second hidden video element swapped in at the boundary would remove it (future work).
 6. Every 30 s, compare `video.currentTime` to the clock-derived position; seek if off by more than 8 s.
 7. UI: now-playing overlay on the video (channel and show, title), a thin progress bar with elapsed/total time for the current video (computed from the shared clock, so it matches the schedule even while buffering), a Mute/Unmute button of fixed width, a volume slider (hidden until the first unmute; hidden on iOS, where programmatic volume is ignored), fullscreen button, a channel button row, and the next three entries as "up next".
 
@@ -156,7 +156,7 @@ Failure handling: if a video fails to load, skip to the next entry after 2 s. If
 - **Library changes shift the schedule:** adding or removing videos changes the cycle length, so what is on now jumps once for everyone.
 - **Stale caches after re-encode:** re-encoded videos keep their segment names; edge and browser caches can serve old segments for up to 30 days unless purged.
 - **Mid-ingest uploads:** uploading while ingest runs is safe (re-runs only add files) but can leave orphaned segments of videos that were in progress.
-- **Gap between videos:** accepted for v1.
+- **Gap between videos:** cold starts took 5-10 s (new hls.js instance, playlist and first segments fetched one after another from an uncached origin). Mitigated by the warm-up prefetch and catch-up seek; measure with the `[tv]` console log and consider a standby video element if it is still too long.
 - **Mobile autoplay and background behavior:** muted autoplay works on most browsers, but iOS has quirks (`playsinline` is set; the volume slider is hidden there).
 - **Third-party script:** `hls.js` is loaded from a public CDN; vendoring it would remove that dependency.
 - **Mixed source quality:** ingest warns on missing audio, but does not yet flag odd aspect ratios or very low resolutions. Frame rate is forced to 30 fps, which duplicates frames for 24/25 fps sources.

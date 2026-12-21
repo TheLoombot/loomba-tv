@@ -3,6 +3,9 @@ const DRIFT_TOLERANCE_SEC = 8;   // seek if we are further off than this
 const DRIFT_CHECK_MS = 30000;
 const SCHEDULE_REFRESH_MS = 10 * 60 * 1000;
 const UP_NEXT_COUNT = 3;
+const PREFETCH_LEAD_MS = 30000;      // start warming the next video this long before it begins
+const PREFETCH_SEGMENTS = 3;         // how many of its first segments to fetch ahead of time
+const CATCH_UP_THRESHOLD_SEC = 2;    // if a video starts further behind the clock than this, jump forward
 
 // Where channels.json, schedules and video segments live (see config.js). Empty = same origin.
 const MEDIA_BASE = String(window.MEDIA_BASE || "").replace(/\/+$/, "");
@@ -32,6 +35,7 @@ let clockOffsetMs = 0;   // server time - local time, from the Date header
 let current = null;      // entry currently loaded
 let hls = null;
 let tuneToken = 0;       // bumped on every channel change so stale async work can bail out
+const warmed = new Set(); // entries whose playlist/first segments were already prefetched
 
 const now = () => Date.now() + clockOffsetMs;
 const sameEntry = (a, b) => !!(a && b && a.startMs === b.startMs && a.videoId === b.videoId);
@@ -155,6 +159,24 @@ function updateProgress() {
   timeEl.textContent = `${formatTime(elapsed / 1000)} / ${formatTime(total / 1000)}`;
 }
 
+// Fetch the next video's playlist and first segments a little early. The responses land in the
+// browser cache (and warm Cloudflare's edge cache), so when the boundary arrives the real load
+// is mostly cache hits instead of several cold round trips in a row.
+async function prefetchEntry(entry) {
+  const key = entry.startMs + "|" + entry.videoId;
+  if (warmed.has(key)) return;
+  warmed.add(key);
+  if (warmed.size > 50) warmed.delete(warmed.values().next().value);
+  const base = media(`channels/${channel.id}/${entry.videoId}/`);
+  try {
+    const res = await fetch(base + "index.m3u8");
+    if (!res.ok) return;
+    const segs = (await res.text()).split("\n").map(l => l.trim())
+      .filter(l => l && !l.startsWith("#")).slice(0, PREFETCH_SEGMENTS);
+    await Promise.all(segs.map(async s => { const r = await fetch(base + s); await r.arrayBuffer(); }));
+  } catch (e) { /* best effort only */ }
+}
+
 function stopPlayback() {
   if (hls) { hls.destroy(); hls = null; }
   video.pause();
@@ -167,10 +189,11 @@ function play(entry, offsetSec) {
   statusEl.textContent = "";
   renderInfo();
   const token = tuneToken;
+  const t0 = performance.now();
   const src = media(`channels/${channel.id}/${entry.videoId}/index.m3u8`);
   if (hls) { hls.destroy(); hls = null; }
   if (window.Hls && Hls.isSupported()) {
-    hls = new Hls({ startPosition: offsetSec });
+    hls = new Hls({ startPosition: offsetSec, startFragPrefetch: true });
     hls.loadSource(src);
     hls.attachMedia(video);
     hls.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) skipOnError(entry, token); });
@@ -180,6 +203,17 @@ function play(entry, offsetSec) {
     video.addEventListener("loadedmetadata", () => { video.currentTime = offsetSec; }, { once: true });
   }
   video.play().catch(() => { /* autoplay blocked; muted should normally pass */ });
+
+  // When the first frame shows: log how long the transition took, and if we ended up well behind
+  // the shared clock, jump forward so the picture matches the schedule and the progress bar.
+  video.addEventListener("playing", () => {
+    if (token !== tuneToken || !sameEntry(current, entry)) return;
+    const expected = (now() - entry.startMs) / 1000;
+    const lag = expected - video.currentTime;
+    console.info(`[tv] "${entry.title}": ${Math.round(performance.now() - t0)} ms to first frame, ` +
+                 `${lag.toFixed(1)} s behind the clock`);
+    if (lag > CATCH_UP_THRESHOLD_SEC && expected < entry.durationSec - 2) video.currentTime = expected;
+  }, { once: true });
 }
 
 function skipOnError(entry, token) {
@@ -205,6 +239,10 @@ function tick() {
     // schedule was refreshed; keep playing, just re-point at the new object
     current = shouldBe;
     renderInfo();
+  }
+  const idx = current ? entries.findIndex(e => sameEntry(e, current)) : -1;
+  if (idx >= 0 && entries[idx + 1] && entries[idx + 1].startMs - t < PREFETCH_LEAD_MS) {
+    prefetchEntry(entries[idx + 1]);
   }
   updateProgress();
 }
@@ -249,6 +287,7 @@ async function tune(channelId) {
   schedule = null;
   entries = [];
   windowCycle = null;
+  warmed.clear();
   stopPlayback();
   statusEl.textContent = "";
   localStorage.setItem("channel", target.id);
