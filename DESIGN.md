@@ -150,7 +150,7 @@ Failure handling: if a video fails to load, skip to the next entry after 2 s. If
 
 ## 7. Risks and open items
 
-- **CDN caching of media is unverified:** after moving to the custom hostname, check `cf-cache-status` on segments; add a "cache everything" Cache Rule for the media hostname if they are not cached.
+- **CDN caching needs a Cache Rule:** Cloudflare does not cache `.ts`/`.m3u8` by default. A rule on the media hostname (eligible for cache, honor origin Cache-Control) is in place and verified with `tools/check-cache.sh` (`MISS` then `HIT`). Without it every segment request goes to R2.
 - **Shared DNS zone:** the domain also carries a website and email, so DNS changes there have wider impact than for this app alone; keep the existing records intact.
 - **Public access to licensed content:** see section 6.
 - **Library changes shift the schedule:** adding or removing videos changes the cycle length, so what is on now jumps once for everyone.
@@ -179,4 +179,4 @@ Failure handling: if a video fails to load, skip to the next entry after 2 s. If
 3. **Cloud deploy:** done. R2 bucket with CORS, public dev address, static-assets Worker, deploy script and runbook.
 4. **Full ingest:** in progress. Encode the whole library; re-run `schedule.py` and `deploy.sh media` as batches finish.
 5. **Custom domain:** done. DNS moved to Cloudflare, site and media on their own hostnames, `r2.dev` disabled.
-6. **Hardening and access:** confirm CDN caching, turn off `workers.dev`/Preview URLs, access control decision, iOS testing, takedown workflow check.
+6. **Hardening and access:** CDN caching confirmed and `workers.dev`/Preview URLs turned off (done); access control decision, iOS testing, and a takedown workflow check remain.
