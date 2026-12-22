@@ -18,9 +18,7 @@ const nowTitle = document.getElementById("now-title");
 const nowSub = document.getElementById("now-sub");
 const channelNameEl = document.getElementById("channel-name");
 const chanBox = document.getElementById("chan");
-const controls = document.getElementById("controls");
 const muteBtn = document.getElementById("mute");
-const volumeEl = document.getElementById("volume");
 const progressEl = document.getElementById("progress");
 const progressFill = document.getElementById("progress-fill");
 
@@ -426,9 +424,9 @@ document.getElementById("ch-down").addEventListener("click", () => stepChannel(1
 
 document.addEventListener("keydown", e => {
   if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-  if (e.target && e.target.tagName === "INPUT") return;   // let the volume slider keep its arrow keys
   if (e.key === "ArrowUp") { e.preventDefault(); stepChannel(-1); }
   else if (e.key === "ArrowDown") { e.preventDefault(); stepChannel(1); }
+  else if (e.key === "m" || e.key === "M") toggleMute();
 });
 
 window.addEventListener("hashchange", () => tune(location.hash.slice(1)));
@@ -446,48 +444,24 @@ async function refreshSchedule() {
 video.addEventListener("pause", () => { if (!video.ended && current) video.play().catch(() => {}); });
 video.addEventListener("contextmenu", e => e.preventDefault());
 
-// ---- volume / mute controls ----
+// ---- mute control (no volume slider; devices have their own volume buttons) ----
 function syncControls() {
-  const silent = video.muted || video.volume === 0;
-  // Slider stays hidden until the viewer has unmuted for the first time.
-  controls.classList.toggle("pre-unmute", !userHasInteracted && video.muted);
-  muteBtn.textContent = silent ? "Unmute" : "Mute";
-  muteBtn.setAttribute("aria-label", muteBtn.textContent);
-  volumeEl.value = video.muted ? 0 : video.volume;
+  const label = video.muted ? "Unmute" : "Mute";
+  muteBtn.setAttribute("aria-label", label);
+  muteBtn.title = `${label} (M)`;
+  muteBtn.classList.toggle("muted", video.muted);   // bright while muted so new viewers notice it
 }
 
-let userHasInteracted = false;
-const savedVolume = parseFloat(localStorage.getItem("volume"));
-if (!Number.isNaN(savedVolume)) video.volume = Math.min(1, Math.max(0, savedVolume));
-
-// iOS Safari ignores programmatic volume (it stays at 1); hide the slider there.
-{
-  const before = video.volume;
-  video.volume = before === 0.5 ? 0.4 : 0.5;
-  if (video.volume === before) volumeEl.classList.add("hidden");
-  video.volume = before;
-}
-
-muteBtn.addEventListener("click", () => {
-  userHasInteracted = true;
-  if (video.muted || video.volume === 0) {
-    video.muted = false;
-    if (video.volume === 0) video.volume = 0.5;
-  } else {
-    video.muted = true;
-  }
+function toggleMute() {
+  video.muted = !video.muted;
+  if (!video.muted) video.volume = 1;
   video.play();
-});
+}
 
-volumeEl.addEventListener("input", () => {
-  userHasInteracted = true;
-  const v = parseFloat(volumeEl.value);
-  video.volume = v;
-  video.muted = v === 0;
-  localStorage.setItem("volume", String(v));
-});
+muteBtn.addEventListener("click", toggleMute);
 
 video.addEventListener("volumechange", syncControls);
+syncControls();
 
 // Fullscreen disabled for now (button commented out in index.html). To restore, add the button back,
 // re-declare `const fsBtn = document.getElementById("fs");` and uncomment:
@@ -496,8 +470,6 @@ video.addEventListener("volumechange", syncControls);
 //   if (document.fullscreenElement) document.exitFullscreen();
 //   else (stage.requestFullscreen || stage.webkitRequestFullscreen || (() => video.webkitEnterFullscreen?.())).call(stage);
 // });
-
-syncControls();
 
 (async function main() {
   await syncClock();

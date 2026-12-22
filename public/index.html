@@ -7,36 +7,45 @@
 <title>Channel</title>
 <style>
   html, body { margin: 0; min-height: 100%; background: #000; color: #eee; font: 15px system-ui, sans-serif; }
-  #wrap { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; justify-content: flex-start;
+  #wrap { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; justify-content: center;
           padding: 24px clamp(16px, 4vw, 48px); max-width: 1320px; margin: 0 auto; box-sizing: border-box; }
   #player { flex: 0 1 854px; min-width: 0; }
-  #stage { background: #000; aspect-ratio: 16 / 9; width: 100%; }
-  video { pointer-events: none; -webkit-touch-callout: none; width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
+  #stage { position: relative; overflow: hidden; background: #000; aspect-ratio: 16 / 9; width: 100%; }
+  video { position: absolute; inset: 0; pointer-events: none; -webkit-touch-callout: none; width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
   video::-webkit-media-controls, video::-webkit-media-controls-panel, video::-webkit-media-controls-start-playback-button,
   video::-webkit-media-controls-overlay-play-button { display: none !important; -webkit-appearance: none; }
   #progress { height: 4px; background: rgba(255,255,255,.12); pointer-events: none; }
   #progress-fill { height: 100%; width: 0; background: rgba(255,255,255,.5); }
-  #controls { display: flex; align-items: center; gap: 12px; padding: 12px 0; }
-  #controls button { background: none; border: 0; color: #fff; cursor: pointer; font-size: 22px; line-height: 1; padding: 6px; }
-  #controls #mute { background: rgba(255,255,255,.92); color: #000; border-radius: 6px; font-size: 15px;
-                    padding: 10px 0; width: 96px; text-align: center; }
-  #controls.pre-unmute #volume { display: none; }
-  #volume { width: 140px; accent-color: #bbb; cursor: pointer; }
   #side { flex: 1 1 280px; min-width: 260px; max-width: 420px; border: 1px solid #2a2a2a; border-radius: 10px;
           padding: 16px; background: #0e0e0e; box-sizing: border-box; }
   #side h2 { margin: 0 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: .1em; color: #888; font-weight: 600; }
   #chan { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
-  #chan.single #chan-btns { display: none; }
   #channel-name { font-size: 22px; font-weight: 700; color: #fff; }
   #status { color: #f90; font-size: 13px; min-height: 1em; }
   #chan-btns { display: flex; gap: 8px; }
+  #ch-steps { display: flex; gap: 8px; }
+  #chan.single #ch-steps { display: none; }
   #chan-btns button { background: #222; color: #ddd; border: 1px solid #333; border-radius: 6px; padding: 12px 16px;
                       font-size: 14px; cursor: pointer; line-height: 1; }
   #chan-btns button:hover { background: #2c2c2c; }
-  #now { padding-bottom: 16px; }
+  #chan-btns svg { display: block; }
+  #mute .cross { display: none; }
+  #mute.muted .cross { display: inline; }
+  #mute.muted .waves { display: none; }
+  #mute.muted { background: rgba(255,255,255,.92); color: #000; border-color: transparent; }
+  /* Narrower than side-by-side: stack, column centred, box keeps its own max width. */
+  @media (max-width: 1260px) {
+    /* The column is exactly as wide as the video and centred; the box sits at its left edge. */
+    #wrap { flex-direction: column; flex-wrap: nowrap; align-items: flex-start;
+            max-width: calc(854px + 2 * clamp(16px, 4vw, 48px)); }
+    #player { flex: none; width: 100%; max-width: 854px; }
+    #side { flex: none; width: 100%; max-width: 420px; }
+  }
+  #now { padding-bottom: 16px; min-height: 64px; }
   #now-title { font-size: 20px; font-weight: 700; color: #fff; }
   #now-sub { color: #888; margin-top: 2px; }
   #next { width: 100%; border-collapse: collapse; }
+  #next tr { height: 52px; }
   #next td { padding: 8px 0; border-top: 1px solid #222; vertical-align: top; }
   #next td.t { color: #888; font-variant-numeric: tabular-nums; width: 76px; white-space: nowrap; }
   #next td.n b { display: block; font-weight: 600; color: #eee; }
@@ -50,17 +59,23 @@
       <video id="v" muted autoplay playsinline controlslist="nodownload nofullscreen noplaybackrate noremoteplayback" disablepictureinpicture disableremoteplayback x-webkit-airplay="deny"></video>
     </div>
     <div id="progress" role="progressbar" aria-label="Progress through the current video" aria-valuemin="0" aria-valuemax="100"><div id="progress-fill"></div></div>
-    <div id="controls" class="pre-unmute">
-      <button id="mute" aria-label="Unmute">Unmute</button>
-      <input id="volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">
-    </div>
   </div>
   <div id="side">
     <div id="chan">
       <div><div id="channel-name"></div><div id="status"></div></div>
       <div id="chan-btns">
-        <button id="ch-up" aria-label="Previous channel">&#9650;</button>
-        <button id="ch-down" aria-label="Next channel">&#9660;</button>
+        <span id="ch-steps">
+          <button id="ch-up" aria-label="Previous channel">&#9650;</button>
+          <button id="ch-down" aria-label="Next channel">&#9660;</button>
+        </span>
+        <button id="mute" aria-label="Unmute" title="Unmute (M)">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
+            <path d="M3 9v6h4l5 4V5L7 9H3z"/>
+            <g class="waves"><path d="M15.5 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              <path d="M18 5.5a9 9 0 0 1 0 13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
+            <g class="cross"><path d="M16 9l6 6M22 9l-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
+          </svg>
+        </button>
       </div>
     </div>
     <div id="now"><h2>Now playing</h2><div id="now-title"></div><div id="now-sub"></div></div>
