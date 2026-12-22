@@ -265,16 +265,20 @@ function play(entry, offsetSec) {
   const token = tuneToken;
   const t0 = performance.now();
   const src = media(`channels/${channel.id}/${entry.videoId}/index.m3u8`);
+  // A tiny start offset (the usual case at a boundary) forces a seek right as playback begins, and that
+  // seek can leave the playhead frozen with a full buffer. Start from 0 instead; the catch-up check below
+  // closes any remaining gap once playback is really running.
+  const startAt = offsetSec < 1.5 ? 0 : offsetSec;
   if (hls) { hls.destroy(); hls = null; }
   if (window.Hls && Hls.isSupported()) {
-    hls = new Hls({ startPosition: offsetSec, startFragPrefetch: true });
+    hls = new Hls({ startPosition: startAt, startFragPrefetch: true });
     hls.loadSource(src);
     hls.attachMedia(video);
     hls.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) skipOnError(entry, token); });
   } else {
     // Safari: native HLS
     video.src = src;
-    video.addEventListener("loadedmetadata", () => { video.currentTime = offsetSec; }, { once: true });
+    if (startAt > 0) video.addEventListener("loadedmetadata", () => { video.currentTime = startAt; }, { once: true });
   }
   video.play().catch(() => { /* autoplay blocked; muted should normally pass */ });
 
@@ -299,6 +303,23 @@ function play(entry, offsetSec) {
     for (let i = 0; i < b.length; i++) out.push(`${b.start(i).toFixed(1)}-${b.end(i).toFixed(1)}`);
     return out.join(",") || "none";
   }
+  // Watchdog: playhead frozen while unpaused with data buffered ahead (seen after a boundary seek).
+  // Escalate: nudge forward, then hls.js media-error recovery, then restart this entry from the clock.
+  let lastCt = -1, frozenSince = performance.now(), stage = 0;
+  const watchdog = setInterval(() => {
+    if (!live()) { clearInterval(watchdog); return; }
+    const ct = video.currentTime;
+    if (ct !== lastCt || video.paused || video.ended) { lastCt = ct; frozenSince = performance.now(); stage = 0; return; }
+    const frozenMs = performance.now() - frozenSince;
+    if (frozenMs > 1500 && stage === 0) { stage = 1; log(`watchdog: frozen at ${ct.toFixed(2)}, nudging`); video.currentTime = ct + 0.1; }
+    else if (frozenMs > 3500 && stage === 1) { stage = 2; log("watchdog: still frozen, recovering media error"); if (hls) hls.recoverMediaError(); }
+    else if (frozenMs > 6000 && stage === 2) {
+      stage = 3; clearInterval(watchdog);
+      const off = Math.max(0, (now() - entry.startMs) / 1000);
+      log(`watchdog: restarting at ${off.toFixed(1)}s`);
+      if (off < entry.durationSec - 2) play(entry, off);
+    }
+  }, 500);
   let caughtUp = false, started = false, base = null, samples = 0;
   const sampler = setInterval(() => {
     if (!live() || ++samples > 30) { clearInterval(sampler); cleanups.forEach(f => f()); return; }
