@@ -28,10 +28,12 @@
                   color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #status { color: #f90; font-size: 12px; line-height: 18px; height: 18px; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #controls { border: 1px solid #2a2a2a; border-radius: 10px; padding: 14px 16px 16px; background: #0e0e0e; box-sizing: border-box; margin-bottom: 12px; }
-  #chan-btns { display: flex; gap: 12px; }
+  #chan-btns { display: flex; align-items: center; gap: 12px; }
+  #chan-btns > .seg { flex: 1 1 0; min-width: 0; }
+  #chan-btns > #ch-steps { flex: 2 1 0; }
   .seg { display: flex; border: 1px solid #3a3a3a; border-radius: 10px; overflow: hidden; background: #1c1c1c; }
   #panel.single #ch-steps { display: none; }
-  .seg button { width: 56px; height: 48px; padding: 0; margin: 0; display: flex; align-items: center; justify-content: center;
+  .seg button { flex: 1 1 0; min-width: 0; height: 48px; padding: 0; margin: 0; display: flex; align-items: center; justify-content: center;
                 background: none; border: 0; border-radius: 0; color: #ddd; cursor: pointer; }
   .seg button + button { border-left: 1px solid #333; }
   .seg button { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
@@ -40,6 +42,9 @@
   @media (hover: hover) { .seg button:hover { background: #2a2a2a; } }
   .seg svg { width: 26px; height: 26px; display: block; }
   .seg .ic { fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+  .seg .pipicon * { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: butt; stroke-linejoin: round; }
+  .seg .pipicon .solid { fill: currentColor; }
+  .seg .fl { fill: currentColor; stroke: none; }
   .seg .sp { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
   #mute .cross { display: none; }
   #mute.muted .cross { display: inline; }
@@ -76,7 +81,7 @@
     #controls { padding: 10px 12px; margin-bottom: 10px; }
     #chan-head { height: 26px; margin-bottom: 8px; }
     #channel-name { font-size: 20px; line-height: 26px; height: 26px; }
-    .seg button { width: 52px; height: 44px; }
+    .seg button { height: 44px; }
     .seg svg { width: 24px; height: 24px; }
     #side { padding: 12px; }
     #side h2 { margin-bottom: 6px; }
@@ -121,9 +126,10 @@
         </div>
         <div class="seg" id="pip-seg">
           <button id="pip" aria-label="Picture in picture" title="Picture in picture (P)">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path class="ic" d="M4 6.5h16a1 1 0 0 1 1 1V11M21 15v1.5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1"/>
-              <rect class="sp" x="12" y="12" width="9" height="6.5" rx="1"/>
+            <svg viewBox="0 0 24 24" aria-hidden="true" class="pipicon">
+              <path d="M19.5 11.2V6a3 3 0 0 0-3-3H6a3 3 0 0 0-3 3v7a3 3 0 0 0 3 3h5"/>
+              <path d="M6.2 6.2l5 5M11.5 6.8v4.7H6.8"/>
+              <rect class="solid" x="14" y="14" width="8" height="6" rx="1.6"/>
             </svg>
           </button>
         </div>
