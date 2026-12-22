@@ -80,6 +80,7 @@ def encode(src, out_dir, fast):
     cmd += ["-f", "hls", "-hls_time", "4", "-hls_playlist_type", "vod",
             "-hls_segment_filename", str(out_dir / "seg_%05d.ts"),
             str(out_dir / "index.m3u8")]
+    print(f"start {src.name}: {duration:.0f}s of video", flush=True)
     t0 = time.time()
     try:
         subprocess.run(cmd, check=True)
