@@ -68,10 +68,11 @@ What `media` uploads, and in what order (so nothing ever points at a missing fil
 
 ```
 python3 tools/ingest.py --fast --jobs 2 ~/path/to/channel ...   # new/changed videos only
-python3 tools/schedule.py                                       # when the library changed
+python3 tools/schedule.py                                       # when the library changed; prints airtime per show
+                                                                # (--strategy equal|sqrt|cap|proportional, --max-share 0.15)
 tools/deploy.sh media                                           # push new files
 ```
-Adding or removing videos changes the loop length, so "now playing" jumps once for everyone.
+Changing the library or the schedule settings moves the schedule's epoch, so "now playing" jumps once for everyone; re-running with nothing changed keeps it.
 
 If you re-encode a video that is already uploaded, its segments keep the same names. Browsers and Cloudflare's edge may serve the old ones for up to 30 days. Purge the cache for the bucket (or the affected prefix) after re-encoding.
 

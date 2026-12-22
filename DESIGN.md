@@ -31,7 +31,7 @@ Runbook for deploying and operating it: `DEPLOY.md`.
 | Library size | Medium: 20-200 hours. Measured: about 0.47 GB per hour at 480p |
 | Channels | One per source folder; first sub-folder inside a channel = show |
 | Sync | Approximate; drift of several seconds tolerated |
-| Schedule | One looping cycle per channel, reshuffled each cycle by a seeded shuffle computed in the browser |
+| Schedule | Per-show airtime shares set offline (equal by default); each show has its own deck of episodes; the browser computes the timeline from a seeded shuffle |
 | Transitions | A brief gap between videos is acceptable (client-side scheduling, hls.js) |
 | UI | Video player, now-playing overlay, volume/mute, channel buttons (and up/down arrow keys), "up next" footer |
 | Video format | 480p only, single rendition |
@@ -84,27 +84,39 @@ source:  News Net/Morning Show/Ep 1.mkv   ->  channels/news-net/morning-show/ep-
 - Record per video in `channels/<ch>/catalog.json`: `id`, `title`, `show`, `path`, `source`, `size`, `mtime`, `durationSec`.
 - `catalog.json` is local bookkeeping: it holds source file paths and is never uploaded.
 
-### 4.2 Schedule (one looping cycle per channel)
+### 4.2 Schedule (fair rotation across shows)
 
-`tools/schedule.py` reads each channel's `catalog.json` and writes `channels/<ch>/schedule.json` (or `--channel ID` for one). It also prints cycle length and encoded/source sizes per channel and in total. The file is a single cycle, not a timeline:
+`tools/schedule.py` reads each channel's `catalog.json` and writes `channels/<ch>/schedule.json` (or `--channel ID` for one). It decides **how much airtime each show gets** and prints a report per show (episodes, slots per cycle, airtime share, plays per episode per day, days to air the whole run). The file is not a timeline; the player builds the timeline from it:
 
 ```json
 {
-  "generatedAt": "2026-12-21T00:00:00Z",
-  "epoch": "2026-01-01T00:00:00Z",
-  "videos": [
-    { "videoId": "morning-show/ep-1", "title": "Ep 1", "show": "Morning Show", "durationSec": 1830 }
+  "version": 2,
+  "generatedAt": "2026-12-22T14:20:00Z",
+  "epoch": "2026-12-22T13:00:00Z",
+  "strategy": "equal",
+  "settings": { "maxShare": 0.15, "cycleHours": 24 },
+  "shows": [
+    { "id": "peep-show-2003", "name": "Peep Show (2003)", "slots": 6,
+      "videos": [ { "videoId": "peep-show-2003/season-1/ep-1", "title": "Ep 1", "durationSec": 1450 } ] }
   ]
 }
 ```
 
-The client turns this into a timeline:
+- **Shows:** the first folder inside a channel. Files outside any show folder are pooled into one show.
+- **Strategy (`--strategy`):** `equal` (default: every show gets the same airtime), `sqrt` (share grows with the square root of the show's size), `cap` (proportional, but no show above `--max-share`), `proportional` (the old behavior: every episode once per loop, so big shows dominate). `--max-share` (default 15%) is also a ceiling for the other strategies, but never below an equal split.
+- **Slots:** `slots` = how many of the show's episodes air per cycle, chosen so airtime matches the target share over `--cycle-hours` (default 24, so a cycle is about a day). A channel with a single show just plays each episode once per cycle.
+- **Epoch:** the epoch is kept when a regeneration changes nothing, so re-running is safe. If the library or settings changed it moves to the top of the previous hour, and viewers see a one-time jump.
 
-- `cycleMs` = sum of all durations. Cycle `k = floor((now - epoch) / cycleMs)`; the position inside the cycle picks the video and the offset.
-- **Per-cycle reshuffle:** each cycle plays every video once, in an order from a seeded shuffle (FNV-1a hash of the channel id + cycle number feeding a mulberry32 PRNG, then Fisher-Yates). Every viewer computes the same order, with no server involvement. Videos are sorted by id first, so file order does not matter. The first video of a cycle is swapped with the second if it equals the last video of the previous cycle (no back-to-back repeats; with two videos they simply alternate).
-- The file never expires and only needs regenerating when the library changes. Adding or removing videos changes `cycleMs`, so "now playing" jumps for everyone once; `epoch` is kept stable across regenerations.
-- **Stability warning:** the shuffle algorithm is part of the contract. Changing it reshuffles what every viewer sees, so treat it as versioned.
-- **Future curation:** fixed time slots (for example "movie night at 20:00") can be added as explicit entries that override the loop for their window.
+The client turns this into a timeline (`createTimeline` in `player.js`):
+
+- **Decks:** each show has its own deck: a seeded shuffle (FNV-1a hash of channel + show + pass number feeding a mulberry32 PRNG, then Fisher-Yates) of its episodes. A show's next episode comes off its deck; the deck reshuffles only after every episode has aired, so no episode repeats before the show's whole run has aired (one- and two-episode shows simply alternate). The same episode is never played twice in a row across a reshuffle.
+- **Interleaving:** within a cycle the shows' slots are spread evenly using smooth weighted round-robin (ties broken by a per-cycle seeded order). The same show never airs twice in a row when there is more than one show, including across the cycle boundary.
+- **Cycles:** cycle `k` starts where cycle `k-1` ended. Their lengths vary slightly with which episodes come up, so the player builds cycles in order from the epoch and caches them (cost is negligible: about 90 ms to jump five years ahead).
+- Every viewer computes the same thing from the same file, with no server involvement.
+- **Stability warning:** the shuffle, interleave and deck algorithms are part of the contract. Changing them changes what every viewer sees, so treat it as versioned (`version` in the file). Older flat schedules still load, as a single show.
+- **Future curation:** per-show weights, in-order playback for shows meant to be watched sequentially, and fixed time slots (for example "movie night at 20:00") can be added as settings or explicit entries.
+
+Equal airtime has a price: small shows repeat more often. On the first library (10 shows, 139 episodes) it gave each show about 10% of the day, and a one-film show airs about three times a day, against a nine-day run for the largest show. Use `--strategy cap` (or `sqrt`) for a gentler rebalancing.
 
 ### 4.3 Player (browser)
 
@@ -153,7 +165,8 @@ Failure handling: if a video fails to load, skip to the next entry after 2 s. If
 - **CDN caching needs a Cache Rule:** Cloudflare does not cache `.ts`/`.m3u8` by default. A rule on the media hostname (eligible for cache, honor origin Cache-Control) is in place and verified with `tools/check-cache.sh` (`MISS` then `HIT`). Without it every segment request goes to R2.
 - **Shared DNS zone:** the domain also carries a website and email, so DNS changes there have wider impact than for this app alone; keep the existing records intact.
 - **Public access to licensed content:** see section 6.
-- **Library changes shift the schedule:** adding or removing videos changes the cycle length, so what is on now jumps once for everyone.
+- **Library changes shift the schedule:** changing the library or the fairness settings moves the epoch, so what is on now jumps once for everyone.
+- **Equal airtime repeats small shows often:** a one-episode show airs several times a day. `--strategy cap` or `sqrt` soften it; per-show weights would give finer control.
 - **Stale caches after re-encode:** re-encoded videos keep their segment names; edge and browser caches can serve old segments for up to 30 days unless purged.
 - **Mid-ingest uploads:** uploading while ingest runs is safe (re-runs only add files) but can leave orphaned segments of videos that were in progress.
 - **Gap between videos:** cold starts took 5-10 s (new hls.js instance, playlist and first segments fetched one after another from an uncached origin). Mitigated by the warm-up prefetch and catch-up seek; measure with the `[tv]` console log and consider a standby video element if it is still too long.

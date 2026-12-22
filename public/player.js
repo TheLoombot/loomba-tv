@@ -28,8 +28,8 @@ const timeEl = document.getElementById("time");
 
 let channels = [];       // from channels.json
 let channel = null;      // channel currently tuned
-let schedule = null;     // { epochMs, videos (sorted by id), cycleMs } for the tuned channel
-let entries = [];        // concrete entries (with absolute startMs/endMs) for cycle windowCycle and the next
+let schedule = null;     // timeline of the tuned channel (see createTimeline)
+let entries = [];        // concrete entries (absolute startMs/endMs) for cycle windowCycle and the next
 let windowCycle = null;  // which cycle `entries` was built for
 let clockOffsetMs = 0;   // server time - local time, from the Date header
 let current = null;      // entry currently loaded
@@ -53,16 +53,14 @@ async function syncClock() {
 async function fetchSchedule(channelId) {
   const res = await fetch(media(`channels/${channelId}/schedule.json`), { cache: "no-cache" });
   if (!res.ok) throw new Error("schedule fetch failed: " + res.status);
-  const data = await res.json();
-  // Sort by id so the order never depends on how the file happens to be written.
-  const videos = data.videos
-    .map(v => ({ ...v, durMs: Math.round(v.durationSec * 1000) }))
-    .sort((a, b) => (a.videoId < b.videoId ? -1 : a.videoId > b.videoId ? 1 : 0));
-  return { epochMs: Date.parse(data.epoch), videos,
-           cycleMs: videos.reduce((sum, v) => sum + v.durMs, 0) };
+  return createTimeline(await res.json(), channelId);
 }
 
-// ---- deterministic per-cycle shuffle (every viewer computes the same order) ----
+// ---- deterministic timeline: every viewer computes exactly the same thing ----
+// The schedule lists the channel's shows, each with the number of "slots" (episodes) it airs per
+// cycle. Each show keeps its own shuffled deck of episodes: its next episode comes off the deck,
+// and the deck reshuffles only after every episode has aired. Shows are interleaved evenly.
+// Nothing here uses randomness that is not seeded, so all viewers agree.
 function hashString(str) {              // FNV-1a, 32-bit
   let h = 0x811c9dc5;
   for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); }
@@ -80,36 +78,113 @@ function mulberry32(seed) {
   };
 }
 
-function rawOrder(videos, channelId, k) {
-  const rand = mulberry32((hashString(channelId) + Math.imul(k + 1, 0x9E3779B1)) >>> 0);
-  const order = videos.slice();
-  for (let i = order.length - 1; i > 0; i--) {   // Fisher-Yates
+function seededShuffle(list, seed) {    // Fisher-Yates
+  const rand = mulberry32(seed);
+  const out = list.slice();
+  for (let i = out.length - 1; i > 0; i--) {
     const j = Math.floor(rand() * (i + 1));
-    [order[i], order[j]] = [order[j], order[i]];
-  }
-  return order;
-}
-
-// Order of cycle k. Avoids the same video playing twice in a row across the cycle boundary.
-function cycleOrder(videos, channelId, k) {
-  if (videos.length <= 2) return videos.slice();   // 2 videos simply alternate
-  const order = rawOrder(videos, channelId, k);
-  const prevRaw = rawOrder(videos, channelId, k - 1);
-  const prevLast = prevRaw[prevRaw.length - 1];  // swaps only touch slots 0 and 1, so last is stable
-  if (order[0].videoId === prevLast.videoId) [order[0], order[1]] = [order[1], order[0]];
-  return order;
-}
-
-function buildEntries(sched, channelId, k) {
-  const out = [];
-  for (const kk of [k, k + 1]) {
-    let t = sched.epochMs + kk * sched.cycleMs;
-    for (const v of cycleOrder(sched.videos, channelId, kk)) {
-      out.push({ ...v, startMs: t, endMs: t + v.durMs });
-      t += v.durMs;
-    }
+    [out[i], out[j]] = [out[j], out[i]];
   }
   return out;
+}
+
+const byKey = key => (a, b) => (a[key] < b[key] ? -1 : a[key] > b[key] ? 1 : 0);
+
+function createTimeline(data, channelId) {
+  const epochMs = Date.parse(data.epoch);
+  // Older flat schedules (one list of videos) behave as a single show that plays each video once.
+  const rawShows = data.shows || [{ id: "_all", name: null, slots: data.videos.length, videos: data.videos }];
+  const shows = rawShows.map(s => ({
+    id: s.id, name: s.name || null, slots: Math.max(1, s.slots | 0),
+    videos: s.videos.map(v => ({ ...v, durMs: Math.round(v.durationSec * 1000) })).sort(byKey("videoId")),
+  })).sort(byKey("id"));
+  const S = shows.length;
+  const totalSlots = shows.reduce((sum, s) => sum + s.slots, 0);
+
+  // The order of a show's episodes for its pass-th time through the deck.
+  const rawDecks = new Map(), decks = new Map();
+  const rawDeck = (si, pass) => {
+    const key = si + "|" + pass;
+    if (!rawDecks.has(key)) {
+      const seed = (hashString(channelId + "|" + shows[si].id) + Math.imul(pass + 1, 0x9E3779B1)) >>> 0;
+      rawDecks.set(key, seededShuffle(shows[si].videos, seed));
+    }
+    return rawDecks.get(key);
+  };
+  const deck = (si, pass) => {
+    const key = si + "|" + pass;
+    if (!decks.has(key)) {
+      const n = shows[si].videos.length;
+      let d = n <= 2 ? shows[si].videos.slice() : rawDeck(si, pass).slice();   // 1-2 episodes just alternate
+      if (n > 2 && pass > 0) {   // never the same episode twice in a row across two passes
+        const prevLast = rawDeck(si, pass - 1)[n - 1];   // swaps only touch slots 0 and 1, so the last is stable
+        if (d[0].videoId === prevLast.videoId) [d[0], d[1]] = [d[1], d[0]];
+      }
+      decks.set(key, d);
+    }
+    return decks.get(key);
+  };
+
+  // Which show airs in each slot of cycle k: smooth weighted round-robin, so a show with more slots
+  // is spread evenly through the cycle. Ties are broken by a per-cycle seeded order.
+  const showSequence = (k, prevLastShow) => {
+    const prio = seededShuffle([...Array(S).keys()], (hashString(channelId + "|order") + Math.imul(k + 1, 0x85EBCA6B)) >>> 0);
+    const cur = new Array(S).fill(0), out = [];
+    for (let step = 0; step < totalSlots; step++) {
+      let best = -1;
+      for (const i of prio) { cur[i] += shows[i].slots; if (best < 0 || cur[i] > cur[best]) best = i; }
+      cur[best] -= totalSlots;
+      out.push(best);
+    }
+    if (S > 1) {   // avoid the same show twice in a row, including across the cycle boundary
+      if (out[0] === prevLastShow) {
+        const j = out.findIndex(x => x !== prevLastShow);
+        if (j > 0) [out[0], out[j]] = [out[j], out[0]];
+      }
+      for (let i = 1; i < out.length; i++) {
+        if (out[i] === out[i - 1]) {
+          const j = out.findIndex((x, idx) => idx > i && x !== out[i]);
+          if (j > 0) [out[i], out[j]] = [out[j], out[i]];
+        }
+      }
+    }
+    return out;
+  };
+
+  // Cycles are built in order from the epoch, each starting where the previous one ended (cycle
+  // length varies with which episodes come up). Built cycles are cached.
+  const cycles = [];
+  const cycle = k => {
+    while (cycles.length <= k) {
+      const i = cycles.length, prev = cycles[i - 1];
+      const seq = showSequence(i, prev ? prev.lastShow : -1);
+      const used = new Array(S).fill(0);
+      let t = prev ? prev.endMs : epochMs;
+      const startMs = t, list = [];
+      for (const si of seq) {
+        const g = i * shows[si].slots + used[si]++;      // how many of this show's episodes aired before
+        const n = shows[si].videos.length;
+        const v = deck(si, Math.floor(g / n))[g % n];
+        list.push({ videoId: v.videoId, title: v.title, show: shows[si].name, durationSec: v.durationSec,
+                    durMs: v.durMs, startMs: t, endMs: t + v.durMs });
+        t += v.durMs;
+      }
+      cycles.push({ startMs, endMs: t, entries: list, lastShow: seq[seq.length - 1] });
+    }
+    return cycles[k];
+  };
+
+  return {
+    epochMs,
+    cycleIndexAt(t) {
+      if (t < epochMs) return 0;
+      let k = Math.max(0, cycles.length - 1);
+      while (cycle(k).endMs <= t) k++;
+      while (k > 0 && cycles[k].startMs > t) k--;
+      return k;
+    },
+    window(k) { return cycle(k).entries.concat(cycle(k + 1).entries); },   // this cycle and the next
+  };
 }
 
 function findCurrent(t) {
@@ -224,11 +299,11 @@ function skipOnError(entry, token) {
 }
 
 function tick() {
-  if (!channel || !schedule || !schedule.videos.length || !(schedule.cycleMs > 0)) { updateProgress(); return; }
-  const t = now();
-  const k = Math.floor((t - schedule.epochMs) / schedule.cycleMs);
+  if (!channel || !schedule) { updateProgress(); return; }
+  const t = Math.max(now(), schedule.epochMs);   // a clock slightly before the epoch counts as the epoch
+  const k = schedule.cycleIndexAt(t);
   if (k !== windowCycle) {   // first tick, new cycle, or schedule refreshed
-    entries = buildEntries(schedule, channel.id, k);
+    entries = schedule.window(k);
     windowCycle = k;
   }
   const shouldBe = findCurrent(t);
