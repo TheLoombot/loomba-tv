@@ -43,7 +43,9 @@ export SITE_ORIGIN=https://<name>.<your-subdomain>.workers.dev
 ```
 tools/deploy.sh cors               # once: bucket CORS rule
 tools/deploy.sh media --dry-run    # see what would upload
-tools/deploy.sh media              # upload media to R2
+tools/deploy.sh media              # upload media to R2 (never deletes)
+tools/deploy.sh prune              # list media in R2 that no longer exists locally
+tools/deploy.sh prune --yes        # ...and delete it
 tools/deploy.sh site               # build dist/ and publish the site Worker
 ```
 `tools/deploy.sh all` does media and site.
@@ -76,7 +78,7 @@ Changing the library or the schedule settings moves the schedule's epoch, so "no
 
 If you re-encode a video that is already uploaded, its segments keep the same names. Browsers and Cloudflare's edge may serve the old ones for up to 30 days. Purge the cache for the bucket (or the affected prefix) after re-encoding.
 
-To remove a video or channel: delete its prefix in R2 (dashboard, or `rclone purge R2:bucket/channels/<ch>/<path>` with `RCLONE_CONFIG_R2_*` set), delete the source or run `ingest.py --prune`, and re-run `schedule.py`, `deploy.sh media`.
+To remove a video or channel: delete the source (or run `ingest.py --prune`), re-run `schedule.py`, run `deploy.sh media` (so the schedules stop referencing it), then `deploy.sh prune` to see what is left in R2 and `deploy.sh prune --yes` to delete it. Prune only touches segments, playlists and `schedule.json` under `channels/`, refuses to run against an empty local folder, and refuses to delete over half the bucket unless you add `--force`.
 
 ## 6. Custom domain (recommended before sharing)
 

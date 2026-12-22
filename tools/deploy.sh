@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Deploy to Cloudflare: media -> R2 (via rclone), site -> a Worker with static assets (wrangler).
 #
-# Usage: tools/deploy.sh <media|site|cors|all> [--dry-run]
+# Usage: tools/deploy.sh <media|site|cors|prune|all> [--dry-run] [--yes] [--force]
 #   media  upload encoded video, playlists, schedules and channels.json to R2
 #   site   build dist/ and publish it as the Worker's static assets
 #   cors   apply the bucket CORS rule (allows SITE_ORIGIN and http://localhost:8000)
+#   prune  list media in R2 that no longer exists locally; delete it only with --yes
+#          (refuses if that would remove over half the bucket unless --force)
 #   all    media + site (run `cors` once separately)
 #
 # Settings come from ~/.tv-app-env (or the file named by $TV_APP_ENV), loaded automatically.
@@ -15,8 +17,8 @@
 #   cors:  R2_BUCKET      SITE_ORIGIN          e.g. SITE_ORIGIN=https://name.you.workers.dev
 #
 # Only playable output is uploaded (segments, playlists, schedules, channels.json).
-# catalog.json holds local source paths and is never uploaded. Nothing is ever deleted
-# remotely; remove a channel or video with `rclone purge`/`delete` yourself.
+# catalog.json holds local source paths and is never uploaded. `media` never deletes anything
+# remotely; use `prune` (lists first, deletes only with --yes) to clean up removed videos.
 # Everything below is one brace group, so bash reads the whole script before running any of it.
 # (Bash normally reads a script as it goes, so editing this file during a long upload would
 # make the running copy fail with a bogus syntax error.)
@@ -51,9 +53,13 @@ fi
 
 cmd="${1:-}"; shift || true
 DRY=()
+YES=0
+FORCE=0
 for a in "$@"; do
   case "$a" in
     --dry-run) DRY=(--dry-run) ;;
+    --yes) YES=1 ;;
+    --force) FORCE=1 ;;
     *) echo "unknown option: $a" >&2; exit 2 ;;
   esac
 done
@@ -187,10 +193,59 @@ JSON
     && rm -rf "$scratch" || { rm -rf "$scratch"; exit 1; }
 }
 
+# List (and with --yes delete) media files in R2 that are no longer in public/channels.
+# Only segments, playlists and schedule.json under channels/ are ever considered; channels.json
+# and anything else in the bucket are left alone. Run `media` first so the schedules no longer
+# point at videos you are about to remove.
+deploy_prune() {
+  need R2_ACCOUNT_ID R2_BUCKET R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY
+  command -v rclone >/dev/null || { echo "rclone not found (brew install rclone)" >&2; exit 1; }
+  [[ -f "$PUBLIC/channels.json" && -d "$PUBLIC/channels" ]] \
+    || { echo "public/channels(.json) missing; refusing to prune against an empty local folder" >&2; exit 1; }
+  export RCLONE_CONFIG_R2_TYPE=s3
+  export RCLONE_CONFIG_R2_PROVIDER=Cloudflare
+  export RCLONE_CONFIG_R2_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID"
+  export RCLONE_CONFIG_R2_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
+  export RCLONE_CONFIG_R2_ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+  export RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true
+  local dest="R2:${R2_BUCKET}/channels"
+  local scratch; scratch="$(mktemp -d)"
+  trap 'rm -rf "$scratch"' RETURN
+  local match='\.(ts|m3u8)$|(^|/)schedule\.json$'
+
+  ( cd "$PUBLIC/channels" && find . -type f | sed 's|^\./||' | grep -E "$match" | LC_ALL=C sort ) > "$scratch/local.txt" || true
+  [[ -s "$scratch/local.txt" ]] || { echo "no local media files found; refusing to prune" >&2; exit 1; }
+  rclone lsf -R --files-only "$dest" | grep -E "$match" | LC_ALL=C sort > "$scratch/remote.txt" || true
+  LC_ALL=C comm -13 "$scratch/local.txt" "$scratch/remote.txt" > "$scratch/orphans.txt"
+
+  local nlocal nremote norphan
+  nlocal=$(wc -l < "$scratch/local.txt" | tr -d ' ')
+  nremote=$(wc -l < "$scratch/remote.txt" | tr -d ' ')
+  norphan=$(wc -l < "$scratch/orphans.txt" | tr -d ' ')
+  echo "local media files: $nlocal   in R2: $nremote   in R2 but not local: $norphan"
+  if [[ "$norphan" -eq 0 ]]; then echo "nothing to prune"; return; fi
+
+  echo "folders that would be removed or trimmed (file count):"
+  sed 's|/[^/]*$||' "$scratch/orphans.txt" | LC_ALL=C sort | uniq -c | sed 's/^ *//' | head -40
+  rclone size "$dest" --files-from "$scratch/orphans.txt" 2>/dev/null | sed 's/^/  /' || true
+
+  if [[ ${#DRY[@]} -gt 0 || "$YES" -ne 1 ]]; then
+    echo "nothing deleted. Re-run with --yes to delete these files."
+    return
+  fi
+  if [[ $((norphan * 2)) -gt "$nremote" && "$FORCE" -ne 1 ]]; then
+    echo "refusing: that is over half of everything in R2. Is public/channels the right folder? Re-run with --force if so." >&2
+    exit 1
+  fi
+  rclone delete "$dest" --files-from "$scratch/orphans.txt" --transfers 16 --checkers 32 --progress
+  echo "deleted $norphan file(s)"
+}
+
 case "$cmd" in
   media) deploy_media ;;
   site)  deploy_site ;;
   cors)  deploy_cors ;;
+  prune) deploy_prune ;;
   all)   deploy_media; deploy_site ;;
   *) sed -n '2,20p' "$0"; exit 2 ;;
 esac
