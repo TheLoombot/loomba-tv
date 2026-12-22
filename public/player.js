@@ -21,7 +21,6 @@ const channelButtons = document.getElementById("channel-buttons");
 const controls = document.getElementById("controls");
 const muteBtn = document.getElementById("mute");
 const volumeEl = document.getElementById("volume");
-const fsBtn = document.getElementById("fs");
 const progressEl = document.getElementById("progress");
 const progressFill = document.getElementById("progress-fill");
 const timeEl = document.getElementById("time");
@@ -279,16 +278,47 @@ function play(entry, offsetSec) {
   }
   video.play().catch(() => { /* autoplay blocked; muted should normally pass */ });
 
-  // When the first frame shows: log how long the transition took, and if we ended up well behind
-  // the shared clock, jump forward so the picture matches the schedule and the progress bar.
-  video.addEventListener("playing", () => {
-    if (token !== tuneToken || !sameEntry(current, entry)) return;
-    const expected = (now() - entry.startMs) / 1000;
-    const lag = expected - video.currentTime;
-    console.info(`[tv] "${entry.title}": ${Math.round(performance.now() - t0)} ms to first frame, ` +
-                 `${lag.toFixed(1)} s behind the clock`);
-    if (lag > CATCH_UP_THRESHOLD_SEC && expected < entry.durationSec - 2) video.currentTime = expected;
-  }, { once: true });
+  // Diagnostics: a timeline of everything that happens during the first seconds of a transition, and a
+  // "real playback" metric (currentTime has advanced >= 1 s), since the first `playing` event can fire
+  // on a single frame that then stalls.
+  const ms = () => Math.round(performance.now() - t0);
+  const log = (msg) => console.info(`[tv +${ms()}ms] ${msg}`);
+  const cleanups = [];
+  const onVideo = (name, fn) => { video.addEventListener(name, fn); cleanups.push(() => video.removeEventListener(name, fn)); };
+  const live = () => token === tuneToken && sameEntry(current, entry);
+  log(`play "${entry.title}" offset=${offsetSec.toFixed(1)}s`);
+  for (const ev of ["loadedmetadata", "loadeddata", "canplay", "playing", "waiting", "stalled", "seeking", "seeked"]) {
+    onVideo(ev, () => { if (live()) log(`video:${ev} t=${video.currentTime.toFixed(2)} buffered=${bufferedStr()}`); });
+  }
+  if (hls) {
+    hls.on(Hls.Events.FRAG_LOADED, (_, d) => log(`frag loaded sn=${d.frag.sn} start=${d.frag.start.toFixed(1)}`));
+    hls.on(Hls.Events.ERROR, (_, d) => log(`hls ${d.fatal ? "FATAL " : ""}${d.type}/${d.details}`));
+  }
+  function bufferedStr() {
+    const b = video.buffered, out = [];
+    for (let i = 0; i < b.length; i++) out.push(`${b.start(i).toFixed(1)}-${b.end(i).toFixed(1)}`);
+    return out.join(",") || "none";
+  }
+  let caughtUp = false, started = false, base = null, samples = 0;
+  const sampler = setInterval(() => {
+    if (!live() || ++samples > 30) { clearInterval(sampler); cleanups.forEach(f => f()); return; }
+    const ct = video.currentTime;
+    if (base === null && !video.paused && video.readyState >= 3) base = { ct, ms: ms() };
+    if (base && !started && ct - base.ct >= 1) {
+      started = true;
+      const expected = (now() - entry.startMs) / 1000;
+      log(`REAL PLAYBACK started (${ms()} ms), ${(expected - ct).toFixed(1)} s behind the clock`);
+    }
+    if (!caughtUp && base) {
+      caughtUp = true;
+      const expected = (now() - entry.startMs) / 1000;
+      if (expected - ct > CATCH_UP_THRESHOLD_SEC && expected < entry.durationSec - 2) {
+        log(`catch-up seek ${ct.toFixed(1)} -> ${expected.toFixed(1)}`);
+        video.currentTime = expected;
+      }
+    }
+    log(`sample t=${ct.toFixed(2)} ready=${video.readyState} paused=${video.paused} buffered=${bufferedStr()}`);
+  }, 500);
 }
 
 function skipOnError(entry, token) {
@@ -405,6 +435,10 @@ async function refreshSchedule() {
   } catch (e) { console.error(e); }
 }
 
+// Viewers can't pause or scrub a live channel: undo any pause the OS or a headset button causes.
+video.addEventListener("pause", () => { if (!video.ended && current) video.play().catch(() => {}); });
+video.addEventListener("contextmenu", e => e.preventDefault());
+
 // ---- volume / mute controls ----
 function syncControls() {
   const silent = video.muted || video.volume === 0;
@@ -448,11 +482,13 @@ volumeEl.addEventListener("input", () => {
 
 video.addEventListener("volumechange", syncControls);
 
-fsBtn.addEventListener("click", () => {
-  const stage = document.getElementById("stage");
-  if (document.fullscreenElement) document.exitFullscreen();
-  else (stage.requestFullscreen || stage.webkitRequestFullscreen || (() => video.webkitEnterFullscreen?.())).call(stage);
-});
+// Fullscreen disabled for now (button commented out in index.html). To restore, add the button back,
+// re-declare `const fsBtn = document.getElementById("fs");` and uncomment:
+// fsBtn.addEventListener("click", () => {
+//   const stage = document.getElementById("stage");
+//   if (document.fullscreenElement) document.exitFullscreen();
+//   else (stage.requestFullscreen || stage.webkitRequestFullscreen || (() => video.webkitEnterFullscreen?.())).call(stage);
+// });
 
 syncControls();
 

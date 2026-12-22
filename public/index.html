@@ -9,12 +9,14 @@
   html, body { margin: 0; height: 100%; background: #000; color: #eee; font: 15px system-ui, sans-serif; }
   #wrap { display: flex; flex-direction: column; height: 100%; }
   #stage { position: relative; flex: 1; min-height: 0; background: #000; margin: 0 clamp(16px, 6vw, 96px); }
-  video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+  video { pointer-events: none; -webkit-touch-callout: none; width: 100%; height: 100%; object-fit: contain; background: #000; }
   #title { position: absolute; top: 0; left: 0; right: 0; padding: 20px 24px 40px; pointer-events: none;
            background: linear-gradient(rgba(0,0,0,.75), rgba(0,0,0,0)); }
   #title .label { font-size: 12px; text-transform: uppercase; letter-spacing: .1em; color: #ccc;
                   text-shadow: 0 1px 3px #000; }
   #title .name { font-size: clamp(20px, 3vw, 34px); font-weight: 700; color: #fff; text-shadow: 0 2px 6px #000; }
+  video::-webkit-media-controls, video::-webkit-media-controls-panel, video::-webkit-media-controls-start-playback-button,
+  video::-webkit-media-controls-overlay-play-button { display: none !important; -webkit-appearance: none; }
   #controls { position: absolute; left: 0; right: 0; bottom: 0; padding: 28px 20px 14px; display: flex;
               align-items: center; gap: 12px; background: linear-gradient(rgba(0,0,0,0), rgba(0,0,0,.75)); }
   #controls button { background: none; border: 0; color: #fff; cursor: pointer; font-size: 22px; line-height: 1;
@@ -47,14 +49,15 @@
 <body>
 <div id="wrap">
   <div id="stage">
-    <video id="v" muted autoplay playsinline></video>
+    <video id="v" muted autoplay playsinline controlslist="nodownload nofullscreen noplaybackrate noremoteplayback" disablepictureinpicture disableremoteplayback x-webkit-airplay="deny"></video>
     <div id="title"><div class="label" id="overlay-label"></div><div class="name" id="overlay-name"></div></div>
     <div id="controls" class="pre-unmute">
       <button id="mute" aria-label="Unmute">Unmute</button>
       <input id="volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">
       <div id="spacer"></div>
       <span id="time"></span>
-      <button id="fs" aria-label="Fullscreen">&#x26F6;</button>
+      <!-- Fullscreen disabled for now; to restore, uncomment this and the handler in player.js
+      <button id="fs" aria-label="Fullscreen">&#x26F6;</button> -->
     </div>
     <div id="progress" role="progressbar" aria-label="Progress through the current video" aria-valuemin="0" aria-valuemax="100"><div id="progress-fill"></div></div>
   </div>
