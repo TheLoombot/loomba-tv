@@ -155,6 +155,11 @@ def main():
     jobs, catalogs, failed = [], {}, []
     for arg in args.sources:
         name, root = parse_source(arg)
+        root = root.resolve()
+        # A source that overlaps the output folder would ingest (and with --prune, delete) our own output.
+        if root == out_root or root in out_root.parents or out_root in root.parents:
+            sys.exit(f"refusing: source {root} overlaps the output folder {out_root}. "
+                     f"Point ingest at your original video folder, not at its own output.")
         ch = slug(name)
         if ch in seen:
             sys.exit(f"two sources map to channel '{ch}': {seen[ch]} and {root}")
