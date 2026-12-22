@@ -14,16 +14,15 @@ const media = path => (MEDIA_BASE ? MEDIA_BASE + "/" : "") + path;
 const video = document.getElementById("v");
 const nextEl = document.getElementById("next");
 const statusEl = document.getElementById("status");
-const overlayLabel = document.getElementById("overlay-label");
-const overlayName = document.getElementById("overlay-name");
-const channelBar = document.getElementById("channels");
-const channelButtons = document.getElementById("channel-buttons");
+const nowTitle = document.getElementById("now-title");
+const nowSub = document.getElementById("now-sub");
+const channelNameEl = document.getElementById("channel-name");
+const chanBox = document.getElementById("chan");
 const controls = document.getElementById("controls");
 const muteBtn = document.getElementById("mute");
 const volumeEl = document.getElementById("volume");
 const progressEl = document.getElementById("progress");
 const progressFill = document.getElementById("progress-fill");
-const timeEl = document.getElementById("time");
 
 let channels = [];       // from channels.json
 let channel = null;      // channel currently tuned
@@ -191,29 +190,30 @@ function findCurrent(t) {
 }
 
 function renderInfo() {
-  const chName = channel ? channel.name : "";
+  channelNameEl.textContent = channel ? channel.name : "";
   if (!current) {
-    overlayLabel.textContent = chName;
-    overlayName.textContent = "Off air";
-    nextEl.textContent = "";
+    nextEl.replaceChildren();
+    // While a channel is loading keep the previous title on screen ("Tuning…" shows in the status line);
+    // only say "Off air" once we know the channel has nothing scheduled.
+    if (schedule) { nowTitle.textContent = "Off air"; nowSub.textContent = ""; statusEl.textContent = ""; }
+    else if (!nowTitle.textContent) nowTitle.textContent = "";
     return;
   }
-  overlayLabel.textContent = current.show ? `${chName} · ${current.show}` : chName;
-  overlayName.textContent = current.title;
+  nowTitle.textContent = current.title;
+  nowSub.textContent = current.show && !current.title.toLowerCase().includes(current.show.toLowerCase()) ? current.show : "";
   const idx = entries.indexOf(current);
   nextEl.replaceChildren(...entries.slice(idx + 1, idx + 1 + UP_NEXT_COUNT).map(e => {
-    const d = document.createElement("div");
-    const time = new Date(e.startMs).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    d.textContent = `${time}  ${e.show ? e.show + " — " : ""}${e.title}`;
-    return d;
+    const tr = document.createElement("tr");
+    const t = document.createElement("td"); t.className = "t";
+    t.textContent = new Date(e.startMs).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const n = document.createElement("td"); n.className = "n";
+    const b = document.createElement("b"); b.textContent = e.title; n.append(b);
+    if (e.show && !e.title.toLowerCase().includes(e.show.toLowerCase())) {
+      const s = document.createElement("span"); s.textContent = e.show; n.append(s);
+    }
+    tr.append(t, n);
+    return tr;
   }));
-}
-
-function formatTime(sec) {
-  sec = Math.max(0, Math.floor(sec));
-  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
-  const mm = h ? String(m).padStart(2, "0") : String(m);
-  return (h ? h + ":" : "") + mm + ":" + String(s).padStart(2, "0");
 }
 
 // Progress through the current video, from the shared clock (not the player), so it always
@@ -221,7 +221,6 @@ function formatTime(sec) {
 function updateProgress() {
   if (!current) {
     progressEl.style.display = "none";
-    timeEl.textContent = "";
     return;
   }
   const total = current.durMs;
@@ -230,7 +229,6 @@ function updateProgress() {
   progressEl.style.display = "";
   progressFill.style.width = pct.toFixed(2) + "%";
   progressEl.setAttribute("aria-valuenow", String(Math.round(pct)));
-  timeEl.textContent = `${formatTime(elapsed / 1000)} / ${formatTime(total / 1000)}`;
 }
 
 // Fetch the next video's playlist and first segments a little early. The responses land in the
@@ -251,16 +249,16 @@ async function prefetchEntry(entry) {
   } catch (e) { /* best effort only */ }
 }
 
-function stopPlayback() {
+function stopPlayback(keepFrame) {
   if (hls) { hls.destroy(); hls = null; }
   video.pause();
+  if (keepFrame) return;   // leave the last picture up while the next channel loads
   video.removeAttribute("src");
   video.load();
 }
 
 function play(entry, offsetSec) {
   current = entry;
-  statusEl.textContent = "";
   renderInfo();
   const token = tuneToken;
   const t0 = performance.now();
@@ -290,6 +288,8 @@ function play(entry, offsetSec) {
   const cleanups = [];
   const onVideo = (name, fn) => { video.addEventListener(name, fn); cleanups.push(() => video.removeEventListener(name, fn)); };
   const live = () => token === tuneToken && sameEntry(current, entry);
+  // Picture is up: drop the "Tuning…" tag right away (leave real error messages alone).
+  onVideo("playing", () => { if (live() && statusEl.textContent === "Tuning…") statusEl.textContent = ""; });
   log(`play "${entry.title}" offset=${offsetSec.toFixed(1)}s`);
   for (const ev of ["loadedmetadata", "loadeddata", "canplay", "playing", "waiting", "stalled", "seeking", "seeked"]) {
     onVideo(ev, () => { if (live()) log(`video:${ev} t=${video.currentTime.toFixed(2)} buffered=${bufferedStr()}`); });
@@ -384,23 +384,7 @@ function checkDrift() {
 
 // ---- channels ----
 function renderChannelButtons() {
-  channelButtons.replaceChildren(...channels.map(c => {
-    const b = document.createElement("button");
-    b.textContent = c.name;
-    b.dataset.id = c.id;
-    b.addEventListener("click", () => tune(c.id));
-    return b;
-  }));
-  channelBar.classList.toggle("hidden", channels.length < 2);
-  highlightChannel();
-}
-
-function highlightChannel() {
-  for (const b of channelButtons.children) {
-    const active = channel && b.dataset.id === channel.id;
-    b.classList.toggle("active", !!active);
-    b.setAttribute("aria-pressed", String(!!active));
-  }
+  chanBox.classList.toggle("single", channels.length < 2);
 }
 
 async function tune(channelId) {
@@ -414,11 +398,10 @@ async function tune(channelId) {
   entries = [];
   windowCycle = null;
   warmed.clear();
-  stopPlayback();
-  statusEl.textContent = "";
+  stopPlayback(true);
   localStorage.setItem("channel", target.id);
   if (location.hash !== "#" + target.id) history.replaceState(null, "", "#" + target.id);
-  highlightChannel();
+  statusEl.textContent = "Tuning…";
   renderInfo();
   try {
     const loaded = await fetchSchedule(target.id);
@@ -437,6 +420,9 @@ function stepChannel(delta) {
   const i = channel ? channels.findIndex(c => c.id === channel.id) : 0;
   tune(channels[(i + delta + channels.length) % channels.length].id);
 }
+
+document.getElementById("ch-up").addEventListener("click", () => stepChannel(-1));
+document.getElementById("ch-down").addEventListener("click", () => stepChannel(1));
 
 document.addEventListener("keydown", e => {
   if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
