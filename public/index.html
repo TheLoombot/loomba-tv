@@ -7,8 +7,9 @@
 <title>Channel</title>
 <style>
   html, body { margin: 0; min-height: 100%; background: #000; color: #eee; font: 15px system-ui, sans-serif; }
-  #wrap { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; justify-content: center;
-          padding: 24px clamp(16px, 4vw, 48px); max-width: 1320px; margin: 0 auto; box-sizing: border-box; }
+  body { min-height: 100vh; min-height: 100dvh; display: flex; }
+  #wrap { width: 100%; display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; justify-content: center;
+          padding: 24px clamp(16px, 4vw, 48px); max-width: 1320px; margin: auto; box-sizing: border-box; }
   #player { flex: 0 1 854px; min-width: 0; }
   #stage { position: relative; overflow: hidden; background: #000; aspect-ratio: 16 / 9; width: 100%; }
   video { position: absolute; inset: 0; pointer-events: none; -webkit-touch-callout: none; width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
@@ -16,40 +17,53 @@
   video::-webkit-media-controls-overlay-play-button { display: none !important; -webkit-appearance: none; }
   #progress { height: 4px; background: rgba(255,255,255,.12); pointer-events: none; }
   #progress-fill { height: 100%; width: 0; background: rgba(255,255,255,.5); }
-  #side { flex: 1 1 280px; min-width: 260px; max-width: 420px; border: 1px solid #2a2a2a; border-radius: 10px;
+  #panel { flex: 1 1 280px; min-width: 260px; max-width: 420px; }
+  #side { border: 1px solid #2a2a2a; border-radius: 10px;
           padding: 16px; background: #0e0e0e; box-sizing: border-box; }
   #side h2 { margin: 0 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: .1em; color: #888; font-weight: 600; }
-  #chan { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
-  #channel-name { font-size: 22px; font-weight: 700; color: #fff; }
-  #status { color: #f90; font-size: 13px; min-height: 1em; }
-  #chan-btns { display: flex; gap: 8px; }
-  #ch-steps { display: flex; gap: 8px; }
-  #chan.single #ch-steps { display: none; }
-  #chan-btns button { background: #222; color: #ddd; border: 1px solid #333; border-radius: 6px; padding: 12px 16px;
-                      font-size: 14px; cursor: pointer; line-height: 1; }
-  #chan-btns button:hover { background: #2c2c2c; }
-  #chan-btns svg { display: block; }
+  #chan { margin-bottom: 16px; }
+  #chan > div:first-child { min-width: 0; }
+  #channel-name { font-size: 22px; line-height: 28px; height: 28px; font-weight: 700; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #status { color: #f90; font-size: 13px; line-height: 18px; height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #controls { border: 1px solid #2a2a2a; border-radius: 10px; padding: 12px 16px; background: #0e0e0e; box-sizing: border-box; margin-bottom: 12px; }
+  #chan-btns { display: flex; gap: 12px; }
+  .seg { display: flex; border: 1px solid #3a3a3a; border-radius: 10px; overflow: hidden; background: #1c1c1c; }
+  #panel.single #ch-steps { display: none; }
+  .seg button { width: 56px; height: 48px; padding: 0; margin: 0; display: flex; align-items: center; justify-content: center;
+                background: none; border: 0; border-radius: 0; color: #ddd; cursor: pointer; }
+  .seg button + button { border-left: 1px solid #333; }
+  .seg button:hover { background: #2a2a2a; }
+  .seg svg { width: 26px; height: 26px; display: block; }
+  .seg .ic { fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+  .seg .sp { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
   #mute .cross { display: none; }
   #mute.muted .cross { display: inline; }
   #mute.muted .waves { display: none; }
-  #mute.muted { background: rgba(255,255,255,.92); color: #000; border-color: transparent; }
-  /* Narrower than side-by-side: stack, column centred, box keeps its own max width. */
+  #mute.muted { background: #fff; color: #000; }
+  #mute.muted:hover { background: #fff; }
+  /* Narrower than side-by-side: stack. The column is exactly as wide as the video and centred;
+     the box keeps its own max width and sits at the column's left edge, under the video. */
   @media (max-width: 1260px) {
-    /* The column is exactly as wide as the video and centred; the box sits at its left edge. */
     #wrap { flex-direction: column; flex-wrap: nowrap; align-items: flex-start;
             max-width: calc(854px + 2 * clamp(16px, 4vw, 48px)); }
     #player { flex: none; width: 100%; max-width: 854px; }
-    #side { flex: none; width: 100%; max-width: 420px; }
+    #panel { flex: none; width: 100%; max-width: 420px; }
   }
-  #now { padding-bottom: 16px; min-height: 64px; }
-  #now-title { font-size: 20px; font-weight: 700; color: #fff; }
-  #now-sub { color: #888; margin-top: 2px; }
-  #next { width: 100%; border-collapse: collapse; }
-  #next tr { height: 52px; }
+  /* Fixed-height regions: single-line text with ellipsis, and room reserved for all rows, so the box
+     never changes size while channels load. */
+  #now { padding-bottom: 16px; height: 96px; overflow: hidden; }
+  #now-title { font-size: 20px; font-weight: 700; color: #fff; line-height: 26px; height: 26px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #now-sub { color: #888; margin-top: 2px; line-height: 20px; height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #next-wrap { height: 168px; overflow: hidden; }
+  #next { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  #next tr { height: 56px; }
   #next td { padding: 8px 0; border-top: 1px solid #222; vertical-align: top; }
-  #next td.t { color: #888; font-variant-numeric: tabular-nums; width: 76px; white-space: nowrap; }
-  #next td.n b { display: block; font-weight: 600; color: #eee; }
-  #next td.n span { color: #888; font-size: 13px; }
+  #next td { height: 56px; box-sizing: border-box; }
+  #next td.t { color: #888; font-variant-numeric: tabular-nums; width: 84px; white-space: nowrap; }
+  #next td.n { overflow: hidden; }
+  #next td.n b, #next td.n span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #next td.n b { font-weight: 600; color: #eee; line-height: 20px; }
+  #next td.n span { color: #888; font-size: 13px; line-height: 18px; }
 </style>
 </head>
 <body>
@@ -60,27 +74,32 @@
     </div>
     <div id="progress" role="progressbar" aria-label="Progress through the current video" aria-valuemin="0" aria-valuemax="100"><div id="progress-fill"></div></div>
   </div>
-  <div id="side">
-    <div id="chan">
-      <div><div id="channel-name"></div><div id="status"></div></div>
+  <div id="panel">
+    <div id="controls">
       <div id="chan-btns">
-        <span id="ch-steps">
-          <button id="ch-up" aria-label="Previous channel">&#9650;</button>
-          <button id="ch-down" aria-label="Next channel">&#9660;</button>
-        </span>
-        <button id="mute" aria-label="Unmute" title="Unmute (M)">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
-            <path d="M3 9v6h4l5 4V5L7 9H3z"/>
-            <g class="waves"><path d="M15.5 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-              <path d="M18 5.5a9 9 0 0 1 0 13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
-            <g class="cross"><path d="M16 9l6 6M22 9l-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
-          </svg>
-        </button>
+        <div class="seg">
+          <button id="mute" aria-label="Unmute" title="Unmute (M)">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path class="sp" d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"/>
+              <g class="waves"><path class="ic" d="M15.5 9a4.2 4.2 0 0 1 0 6M18.2 6.2a8 8 0 0 1 0 11.6"/></g>
+              <g class="cross"><path class="ic" d="M16 9.5l5 5M21 9.5l-5 5"/></g>
+            </svg>
+          </button>
+        </div>
+        <div class="seg" id="ch-steps">
+          <button id="ch-up" aria-label="Previous channel" title="Previous channel (&uarr;)"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="ic" d="M5 15l7-7 7 7"/></svg></button>
+          <button id="ch-down" aria-label="Next channel" title="Next channel (&darr;)"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="ic" d="M5 9l7 7 7-7"/></svg></button>
+        </div>
       </div>
     </div>
-    <div id="now"><h2>Now playing</h2><div id="now-title"></div><div id="now-sub"></div></div>
-    <h2>Up next</h2>
-    <table id="next"><tbody></tbody></table>
+    <div id="side">
+      <div id="chan">
+        <div><div id="channel-name"></div><div id="status"></div></div>
+      </div>
+      <div id="now"><h2>Now playing</h2><div id="now-title"></div><div id="now-sub"></div></div>
+      <h2>Up next</h2>
+      <div id="next-wrap"><table id="next"><tbody></tbody></table></div>
+    </div>
   </div>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
