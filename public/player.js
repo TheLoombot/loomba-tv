@@ -427,6 +427,7 @@ document.addEventListener("keydown", e => {
   if (e.key === "ArrowUp") { e.preventDefault(); stepChannel(-1); }
   else if (e.key === "ArrowDown") { e.preventDefault(); stepChannel(1); }
   else if (e.key === "m" || e.key === "M") toggleMute();
+  else if (e.key === "p" || e.key === "P") togglePip();
 });
 
 window.addEventListener("hashchange", () => tune(location.hash.slice(1)));
@@ -461,6 +462,22 @@ function toggleMute() {
 muteBtn.addEventListener("click", toggleMute);
 
 video.addEventListener("volumechange", syncControls);
+
+// ---- picture in picture (Chrome/Edge standard API, Safari presentation mode) ----
+const pipBtn = document.getElementById("pip");
+const pipStandard = !!(document.pictureInPictureEnabled && video.requestPictureInPicture);
+const pipSafari = !!(video.webkitSupportsPresentationMode && video.webkitSupportsPresentationMode("picture-in-picture"));
+if (!pipStandard && !pipSafari) document.getElementById("pip-seg").style.display = "none";
+
+function togglePip() {
+  if (pipStandard) {
+    if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
+    else video.requestPictureInPicture().catch(() => {});
+  } else if (pipSafari) {
+    video.webkitSetPresentationMode(video.webkitPresentationMode === "picture-in-picture" ? "inline" : "picture-in-picture");
+  }
+}
+pipBtn.addEventListener("click", togglePip);
 syncControls();
 
 // Fullscreen disabled for now (button commented out in index.html). To restore, add the button back,

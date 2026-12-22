@@ -17,15 +17,17 @@
   video::-webkit-media-controls-overlay-play-button { display: none !important; -webkit-appearance: none; }
   #progress { height: 4px; background: rgba(255,255,255,.12); pointer-events: none; }
   #progress-fill { height: 100%; width: 0; background: rgba(255,255,255,.5); }
-  #panel { flex: 1 1 280px; min-width: 260px; max-width: 420px; }
+  #panel { flex: 1 1 300px; min-width: 290px; max-width: 420px; }
   #side { border: 1px solid #2a2a2a; border-radius: 10px;
           padding: 16px; background: #0e0e0e; box-sizing: border-box; }
   #side h2 { margin: 0 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: .1em; color: #888; font-weight: 600; }
-  #chan { margin-bottom: 16px; }
-  #chan > div:first-child { min-width: 0; }
-  #channel-name { font-size: 22px; line-height: 28px; height: 28px; font-weight: 700; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #status { color: #f90; font-size: 13px; line-height: 18px; height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #controls { border: 1px solid #2a2a2a; border-radius: 10px; padding: 12px 16px; background: #0e0e0e; box-sizing: border-box; margin-bottom: 12px; }
+  #chan-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 32px; margin: 0 0 12px; }
+  #chan-head > #channel-name { flex: 1 1 auto; min-width: 0; }
+  #status { flex: none; max-width: 45%; }
+  #channel-name { font-size: 24px; line-height: 32px; height: 32px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase;
+                  color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #status { color: #f90; font-size: 12px; line-height: 18px; height: 18px; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #controls { border: 1px solid #2a2a2a; border-radius: 10px; padding: 14px 16px 16px; background: #0e0e0e; box-sizing: border-box; margin-bottom: 12px; }
   #chan-btns { display: flex; gap: 12px; }
   .seg { display: flex; border: 1px solid #3a3a3a; border-radius: 10px; overflow: hidden; background: #1c1c1c; }
   #panel.single #ch-steps { display: none; }
@@ -70,12 +72,13 @@
 <div id="wrap">
   <div id="player">
     <div id="stage">
-      <video id="v" muted autoplay playsinline controlslist="nodownload nofullscreen noplaybackrate noremoteplayback" disablepictureinpicture disableremoteplayback x-webkit-airplay="deny"></video>
+      <video id="v" muted autoplay playsinline controlslist="nodownload nofullscreen noplaybackrate noremoteplayback" disableremoteplayback x-webkit-airplay="deny"></video>
     </div>
     <div id="progress" role="progressbar" aria-label="Progress through the current video" aria-valuemin="0" aria-valuemax="100"><div id="progress-fill"></div></div>
   </div>
   <div id="panel">
     <div id="controls">
+      <div id="chan-head"><div id="channel-name"></div><div id="status"></div></div>
       <div id="chan-btns">
         <div class="seg">
           <button id="mute" aria-label="Unmute" title="Unmute (M)">
@@ -90,12 +93,17 @@
           <button id="ch-up" aria-label="Previous channel" title="Previous channel (&uarr;)"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="ic" d="M5 15l7-7 7 7"/></svg></button>
           <button id="ch-down" aria-label="Next channel" title="Next channel (&darr;)"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="ic" d="M5 9l7 7 7-7"/></svg></button>
         </div>
+        <div class="seg" id="pip-seg">
+          <button id="pip" aria-label="Picture in picture" title="Picture in picture (P)">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path class="ic" d="M4 6.5h16a1 1 0 0 1 1 1V11M21 15v1.5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1"/>
+              <rect class="sp" x="12" y="12" width="9" height="6.5" rx="1"/>
+            </svg>
+          </button>
+        </div>
       </div>
     </div>
     <div id="side">
-      <div id="chan">
-        <div><div id="channel-name"></div><div id="status"></div></div>
-      </div>
       <div id="now"><h2>Now playing</h2><div id="now-title"></div><div id="now-sub"></div></div>
       <h2>Up next</h2>
       <div id="next-wrap"><table id="next"><tbody></tbody></table></div>
