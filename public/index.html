@@ -8,7 +8,7 @@
 <style>
   html, body { margin: 0; min-height: 100%; background: #000; color: #eee; font: 15px system-ui, sans-serif; }
   body { min-height: 100vh; min-height: 100dvh; display: flex; }
-  #wrap { width: 100%; display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; justify-content: center;
+  #wrap { width: 100%; display: flex; flex-wrap: wrap; gap: 28px; align-items: center; justify-content: center;
           padding: 24px clamp(16px, 4vw, 48px); max-width: 1320px; margin: auto; box-sizing: border-box; }
   #player { flex: 0 1 854px; min-width: 0; }
   #stage { position: relative; overflow: hidden; background: #000; aspect-ratio: 16 / 9; width: 100%; }
@@ -59,21 +59,32 @@
     #player { flex: none; width: 100%; max-width: 854px; }
     #panel { flex: none; width: 100%; max-width: 420px; }
   }
-  /* Fixed-height regions: single-line text with ellipsis, and room reserved for all rows, so the box
-     never changes size while channels load. */
+  /* Now playing is fixed-height, single-line text with ellipsis. Up next reserves room for all its rows
+     (min-height) but wraps long titles, so it grows only when a title needs more than one line. */
   #now { padding-bottom: 16px; height: 96px; overflow: hidden; }
   #now-title { font-size: 20px; font-weight: 700; color: #fff; line-height: 26px; height: 26px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #now-sub { color: #888; margin-top: 2px; line-height: 20px; height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #next-wrap { height: 168px; overflow: hidden; }
+  #next-wrap { min-height: 168px; }
   #next { width: 100%; border-collapse: collapse; table-layout: fixed; }
   #next tr { height: 56px; }
   #next td { padding: 8px 0; border-top: 1px solid #222; vertical-align: top; }
   #next td { height: 56px; box-sizing: border-box; }
   #next td.t { color: #888; font-variant-numeric: tabular-nums; width: 84px; white-space: nowrap; }
   #next td.n { overflow: hidden; }
-  #next td.n b, #next td.n span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #next td.n b, #next td.n span { display: block; white-space: normal; overflow-wrap: anywhere; }
   #next td.n b { font-weight: 600; color: #eee; line-height: 20px; }
   #next td.n span { color: #888; font-size: 13px; line-height: 18px; }
+  /* Side by side: the layout height of Up next is fixed. When wrapped titles need more room, #next-box
+     paints a taller copy of the box's lower edge (same border, radius and fill as #side) that extends
+     downward and overlays #side's own bottom edge, so nothing else on the page moves and the video and
+     the right column stay centred. 17px = #side's 16px padding + 1px border. */
+  @media (min-width: 1261px) {
+    #next-wrap { height: 168px; }
+    #next { margin-bottom: -1px; }   /* collapsed row borders add ~0.5px; keep the unwrapped box at exactly 168px */
+    #next-box { position: relative; z-index: 1; box-sizing: border-box; min-height: calc(168px + 17px);
+                margin: 0 -17px; padding: 0 16px 16px; background: #0e0e0e;
+                border: 1px solid #2a2a2a; border-top: 0; border-radius: 0 0 10px 10px; }
+  }
   /* Phones in portrait: compact everything so the whole page fits one screen without scrolling. */
   @media (max-width: 700px) {
     html, body { overscroll-behavior: none; }
@@ -87,14 +98,14 @@
     #side h2 { margin-bottom: 6px; }
     #now { height: 78px; padding-bottom: 10px; }
     #now-title { font-size: 18px; line-height: 24px; height: 24px; }
-    #next-wrap { height: 104px; }
+    #next-wrap { min-height: 104px; }
     #next tr, #next td { height: 52px; }
     #next td { padding: 6px 0; }
     #next tr:nth-child(n+3) { display: none; }
   }
   /* ...and on short phones show only the next item. */
   @media (max-width: 700px) and (max-height: 640px) {
-    #next-wrap { height: 52px; }
+    #next-wrap { min-height: 52px; }
     #next tr:nth-child(n+2) { display: none; }
   }
 </style>
@@ -138,7 +149,7 @@
     <div id="side">
       <div id="now"><h2>Now playing</h2><div id="now-title"></div><div id="now-sub"></div></div>
       <h2>Up next</h2>
-      <div id="next-wrap"><table id="next"><tbody></tbody></table></div>
+      <div id="next-wrap"><div id="next-box"><table id="next"><tbody></tbody></table></div></div>
     </div>
   </div>
 </div>
