@@ -64,7 +64,7 @@ def video_args(fast):
                      "-sc_threshold", "0"]
 
 
-def encode(src, out_dir, fast):
+def encode(src, out_dir, fast, tag=""):
     """Run ffmpeg for one file into out_dir. Returns duration. Safe to run concurrently."""
     if out_dir.exists():
         shutil.rmtree(out_dir)  # stale output from an earlier version of this file
@@ -77,12 +77,12 @@ def encode(src, out_dir, fast):
     if has_audio(src):
         cmd += ["-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-ar", "48000"]
     else:
-        log(f"warning: no audio in {src.name}")
+        log(f"{tag}warning: no audio in {src.name}")
         cmd += ["-an"]
     cmd += ["-f", "hls", "-hls_time", "4", "-hls_playlist_type", "vod",
             "-hls_segment_filename", str(out_dir / "seg_%05d.ts"),
             str(out_dir / "index.m3u8")]
-    log(f"start {src.name}: {duration:.0f}s of video")
+    log(f"{tag}start {src.name}: {duration:.0f}s of video")
     t0 = time.time()
     try:
         subprocess.run(cmd, check=True)
@@ -90,7 +90,7 @@ def encode(src, out_dir, fast):
         shutil.rmtree(out_dir, ignore_errors=True)
         raise
     took = time.time() - t0
-    log(f"done {src.name}: {duration:.0f}s of video in {took:.1f}s ({duration / took:.1f}x realtime)")
+    log(f"{tag}done {src.name}: {duration:.0f}s of video in {took:.1f}s ({duration / took:.1f}x realtime)")
     return duration
 
 
@@ -182,7 +182,7 @@ def main():
             if (old and old["size"] == st.st_size and old["mtime"] == int(st.st_mtime)
                     and (out_dir / "index.m3u8").exists()):
                 continue
-            jobs.append((ch, rel, p, ids[rel], out_dir, st))
+            jobs.append((ch, rel, p, ids[rel], out_dir, st, len(jobs) + 1))
         found_strs = {str(r) for r in found}
         for s in [s for s in by_source if s not in found_strs]:
             if args.prune:
@@ -196,8 +196,8 @@ def main():
               f"{sum(1 for j in jobs if j[0] == ch)} to encode")
 
     def run(job):
-        ch, rel, p, vid, out_dir, st = job
-        duration = encode(p, out_dir, args.fast)
+        ch, rel, p, vid, out_dir, st, n = job
+        duration = encode(p, out_dir, args.fast, f"[{n}/{len(jobs)}] ")
         show = rel.parts[0] if len(rel.parts) > 1 else None
         return ch, {"id": vid, "title": rel.stem, "show": show,
                     "path": list(rel.parent.parts), "source": str(rel),
@@ -219,7 +219,7 @@ def main():
                 _, entry = fut.result()
             except Exception as e:
                 failed.append(f"{ch}/{rel}")
-                log(f"FAILED {ch}/{rel}: {e}", file=sys.stderr)
+                log(f"[{futures[fut][6]}/{len(jobs)}] FAILED {ch}/{rel}: {e}", file=sys.stderr)
                 continue
             cat = catalogs[ch][1]
             cat["videos"] = [v for v in cat["videos"] if v["source"] != entry["source"]]
