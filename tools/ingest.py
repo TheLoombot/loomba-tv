@@ -13,7 +13,9 @@ preserved in the output: the first folder inside a channel is its "show".
 Options:
   --fast      use the Apple hardware encoder (h264_videotoolbox); much faster,
               slightly less efficient per bit.
-  --jobs N    encode N files at once.
+  --preset P  x264 speed preset for software encoding (default: faster; medium is
+              slower but ~10% smaller files at the same quality). Ignored with --fast.
+  --jobs N    encode N files at once. Usually no faster than 1: ffmpeg already uses every core.
   --prune     remove catalog entries and output for sources that no longer exist.
   --out DIR   output root (default: <repo>/public).
 
@@ -52,30 +54,31 @@ def has_audio(src):
     return bool(out.strip())
 
 
-def video_args(fast):
+def video_args(fast, preset):
     common = ["-vf", "scale=-2:480,setsar=1", "-r", "30", "-g", "60", "-keyint_min", "60",
               "-pix_fmt", "yuv420p"]
     if fast:
         return common + ["-c:v", "h264_videotoolbox", "-profile:v", "main",
                          "-b:v", "1000k", "-maxrate", "1200k", "-bufsize", "2400k",
                          "-allow_sw", "1"]
-    return common + ["-c:v", "libx264", "-preset", "medium", "-profile:v", "main",
+    return common + ["-c:v", "libx264", "-preset", preset, "-profile:v", "main",
                      "-b:v", "900k", "-maxrate", "1100k", "-bufsize", "2200k",
                      "-sc_threshold", "0"]
 
 
-def encode(src, out_dir, fast, tag=""):
+def encode(src, out_dir, fast, preset, tag=""):
     """Run ffmpeg for one file into out_dir. Returns duration. Safe to run concurrently."""
     if out_dir.exists():
         shutil.rmtree(out_dir)  # stale output from an earlier version of this file
     out_dir.mkdir(parents=True)
     duration = probe_duration(src)
-    cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y"]
-    if fast:
-        cmd += ["-hwaccel", "videotoolbox"]
-    cmd += ["-i", str(src)] + video_args(fast)
+    # Hardware decode (falls back to software for codecs it can't handle) is ~3x faster for HEVC.
+    cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-hwaccel", "videotoolbox"]
+    cmd += ["-i", str(src)] + video_args(fast, preset)
     if has_audio(src):
-        cmd += ["-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-ar", "48000"]
+        # Downmix to stereo first so loudnorm measures (and runs on) 2 channels, not 5.1: ~2x faster.
+        cmd += ["-af", "aformat=channel_layouts=stereo,loudnorm=I=-16:TP=-1.5:LRA=11",
+                "-c:a", "aac", "-b:a", "96k", "-ar", "48000"]
     else:
         log(f"{tag}warning: no audio in {src.name}")
         cmd += ["-an"]
@@ -148,6 +151,7 @@ def main():
     ap = argparse.ArgumentParser(usage=__doc__)
     ap.add_argument("sources", nargs="+")
     ap.add_argument("--fast", action="store_true")
+    ap.add_argument("--preset", default="faster")
     ap.add_argument("--jobs", type=int, default=1)
     ap.add_argument("--prune", action="store_true")
     ap.add_argument("--out", type=Path, default=ROOT / "public")
@@ -197,7 +201,7 @@ def main():
 
     def run(job):
         ch, rel, p, vid, out_dir, st, n = job
-        duration = encode(p, out_dir, args.fast, f"[{n}/{len(jobs)}] ")
+        duration = encode(p, out_dir, args.fast, args.preset, f"[{n}/{len(jobs)}] ")
         show = rel.parts[0] if len(rel.parts) > 1 else None
         return ch, {"id": vid, "title": rel.stem, "show": show,
                     "path": list(rel.parent.parts), "source": str(rel),
