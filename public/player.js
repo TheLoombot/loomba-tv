@@ -401,6 +401,7 @@ async function tune(channelId) {
   if (location.hash !== "#" + target.id) history.replaceState(null, "", "#" + target.id);
   statusEl.textContent = "Tuning…";
   renderInfo();
+  updateProgress();   // current is null, so this hides the old channel's bar until the schedule loads
   try {
     const loaded = await fetchSchedule(target.id);
     if (token !== tuneToken) return;   // viewer already moved on
