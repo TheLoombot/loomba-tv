@@ -14,7 +14,8 @@ Fairness strategy (--strategy):
   proportional   airtime proportional to size (each episode once per loop; the old behavior)
 --max-share is also a ceiling for the other strategies (it can never go below 1 / number of shows).
 
-Videos outside any show folder are pooled into one show ("standalone").
+Each video outside any show folder (in the channel root) counts as its own one-video show,
+so it gets the same airtime as a whole show folder.
 
 Re-run this when the library changes. The epoch is kept when nothing changed; if the library
 or the settings changed it moves to now, so viewers see a one-time jump.
@@ -29,7 +30,7 @@ from pathlib import Path
 from tslog import log
 
 ROOT = Path(__file__).resolve().parent.parent
-POOL_ID = "_standalone"
+SOLO_PREFIX = "_solo/"    # keeps a root video's show id from colliding with a show folder of the same name
 
 
 def group_shows(videos):
@@ -40,7 +41,7 @@ def group_shows(videos):
             sid = v["id"].split("/")[0]       # ids mirror the folder layout: first part = show folder
             name = v["show"]
         else:
-            sid, name = POOL_ID, None
+            sid, name = SOLO_PREFIX + v["id"], None     # a root video is a show of one
         g = shows.setdefault(sid, {"name": name, "videos": []})
         g["videos"].append(v)
     return shows
@@ -111,7 +112,7 @@ def report(shows, name):
         avg = sum(v["durationSec"] for v in s["videos"]) / len(s["videos"])
         share = s["slots"] * avg / cycle_sec
         n = len(s["videos"])
-        label = (s["name"] or "(standalone)")[:35]
+        label = (s["name"] or s["videos"][0]["title"])[:35]
         log(f"  {label:36} {n:>4} {s['slots']:>5} {100 * share:>7.1f}% "
               f"{s['slots'] * cycles_per_day / n:>13.2f} {n / (s['slots'] * cycles_per_day):>13.1f}")
 
