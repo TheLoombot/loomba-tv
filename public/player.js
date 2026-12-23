@@ -187,6 +187,13 @@ function findCurrent(t) {
   return entries.find(e => e.startMs <= t && t < e.endMs) || null;
 }
 
+// Two display lines for an entry: show name first, then the episode title. When the title already
+// contains the show name (or there is no show) it stands alone on the first line.
+function entryLines(e) {
+  if (e.show && !e.title.toLowerCase().includes(e.show.toLowerCase())) return [e.show, e.title];
+  return [e.title, ""];
+}
+
 function renderInfo() {
   channelNameEl.textContent = channel ? channel.name : "";
   if (!current) {
@@ -197,18 +204,16 @@ function renderInfo() {
     else if (!nowTitle.textContent) nowTitle.textContent = "";
     return;
   }
-  nowTitle.textContent = current.title;
-  nowSub.textContent = current.show && !current.title.toLowerCase().includes(current.show.toLowerCase()) ? current.show : "";
+  [nowTitle.textContent, nowSub.textContent] = entryLines(current);
   const idx = entries.indexOf(current);
   nextEl.replaceChildren(...entries.slice(idx + 1, idx + 1 + UP_NEXT_COUNT).map(e => {
     const tr = document.createElement("tr");
     const t = document.createElement("td"); t.className = "t";
     t.textContent = new Date(e.startMs).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     const n = document.createElement("td"); n.className = "n";
-    const b = document.createElement("b"); b.textContent = e.title; n.append(b);
-    if (e.show && !e.title.toLowerCase().includes(e.show.toLowerCase())) {
-      const s = document.createElement("span"); s.textContent = e.show; n.append(s);
-    }
+    const [main, sub] = entryLines(e);
+    const b = document.createElement("b"); b.textContent = main; n.append(b);
+    if (sub) { const s = document.createElement("span"); s.textContent = sub; n.append(s); }
     tr.append(t, n);
     return tr;
   }));
@@ -218,7 +223,10 @@ function renderInfo() {
 // matches the schedule even while the video is buffering.
 function updateProgress() {
   if (!current) {
-    progressEl.style.display = "none";
+    // Nothing playing (tuning or off air): keep the empty track, just drop the fill.
+    progressEl.style.display = "";
+    progressFill.style.width = "0";
+    progressEl.setAttribute("aria-valuenow", "0");
     return;
   }
   const total = current.durMs;
