@@ -25,6 +25,14 @@
 {
 set -euo pipefail
 
+log() { echo "[$(date +%H:%M:%S)] $*"; }
+fmt_elapsed() {
+  local s=$1
+  if [[ $s -ge 3600 ]]; then printf '%dh %02dm %02ds' $((s / 3600)) $((s % 3600 / 60)) $((s % 60))
+  elif [[ $s -ge 60 ]]; then printf '%dm %02ds' $((s / 60)) $((s % 60))
+  else printf '%ds' "$s"; fi
+}
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PUBLIC="$ROOT/public"
 DIST="$ROOT/dist"
@@ -72,7 +80,7 @@ run_rclone() {
   local out; out="$(mktemp)"
   rclone "$@" >"$out" 2>&1 || { cat "$out" >&2; rm -f "$out"; return 1; }
   grep -iE "ERROR|failed|denied|forbidden" "$out" | head -5 || true
-  echo "   would upload $(grep -c 'Skipped copy as --dry-run' "$out") file(s)"
+  log "   would upload $(grep -c 'Skipped copy as --dry-run' "$out") file(s)"
   rm -f "$out"
 }
 
@@ -99,19 +107,19 @@ deploy_media() {
 
   # Order matters: segments, then playlists, then schedules, then the channel list, so
   # nothing ever points at a file that has not been uploaded yet.
-  echo "== segments"
+  log "== segments"
   run_rclone copy "$PUBLIC/channels" "$dest/channels" "${common[@]}" --include "*.ts" \
     --header-upload "Content-Type: video/mp2t" \
     --header-upload "Cache-Control: public, max-age=2592000"
-  echo "== playlists"
+  log "== playlists"
   run_rclone copy "$PUBLIC/channels" "$dest/channels" "${common[@]}" --include "*.m3u8" \
     --header-upload "Content-Type: application/vnd.apple.mpegurl" \
     --header-upload "Cache-Control: public, max-age=3600"
-  echo "== schedules"
+  log "== schedules"
   run_rclone copy "$PUBLIC/channels" "$dest/channels" "${common[@]}" --include "schedule.json" \
     --header-upload "Content-Type: application/json" \
     --header-upload "Cache-Control: public, max-age=60"
-  echo "== channels.json"
+  log "== channels.json"
   run_rclone copyto "$PUBLIC/channels.json" "$dest/channels.json" "${common[@]}" \
     --header-upload "Content-Type: application/json" \
     --header-upload "Cache-Control: public, max-age=60"
@@ -127,14 +135,14 @@ deploy_site() {
   rm -rf "$DIST"; mkdir -p "$DIST"
   cp "$PUBLIC/index.html" "$PUBLIC/player.js" "$PUBLIC/robots.txt" "$PUBLIC/_headers" "$DIST/"
   printf 'window.MEDIA_BASE = "%s";\n' "${MEDIA_BASE%/}" > "$DIST/config.js"
-  echo "built $DIST (MEDIA_BASE=${MEDIA_BASE%/})"
+  log "built $DIST (MEDIA_BASE=${MEDIA_BASE%/})"
 
   # Safety net: the site is a few small files. Refuse to publish if media ever ends up in dist/.
   if [[ -e "$DIST/channels" ]] || [[ -n "$(find "$DIST" -type f -size +2M | head -1)" ]]; then
     echo "refusing to deploy: dist/ contains a channels folder or a file over 2 MB" >&2; exit 1
   fi
 
-  if [[ ${#DRY[@]} -gt 0 ]]; then echo "dry run: not publishing"; return; fi
+  if [[ ${#DRY[@]} -gt 0 ]]; then log "dry run: not publishing"; return; fi
   command -v npx >/dev/null || { echo "npx not found (install Node.js)" >&2; exit 1; }
   # Run wrangler from an empty scratch folder, not the repo: recent versions auto-detect the
   # current directory as a project and can start scanning it (that would include public/channels).
@@ -187,7 +195,7 @@ deploy_cors() {
 }
 JSON
   cat "$scratch/cors.json"
-  if [[ ${#DRY[@]} -gt 0 ]]; then echo "dry run: not applying"; rm -rf "$scratch"; return; fi
+  if [[ ${#DRY[@]} -gt 0 ]]; then log "dry run: not applying"; rm -rf "$scratch"; return; fi
   command -v npx >/dev/null || { echo "npx not found (install Node.js)" >&2; exit 1; }
   ( cd "$scratch" && npx --yes wrangler r2 bucket cors set "$R2_BUCKET" --file "$scratch/cors.json" ) \
     && rm -rf "$scratch" || { rm -rf "$scratch"; exit 1; }
@@ -222,15 +230,15 @@ deploy_prune() {
   nlocal=$(wc -l < "$scratch/local.txt" | tr -d ' ')
   nremote=$(wc -l < "$scratch/remote.txt" | tr -d ' ')
   norphan=$(wc -l < "$scratch/orphans.txt" | tr -d ' ')
-  echo "local media files: $nlocal   in R2: $nremote   in R2 but not local: $norphan"
-  if [[ "$norphan" -eq 0 ]]; then echo "nothing to prune"; return; fi
+  log "local media files: $nlocal   in R2: $nremote   in R2 but not local: $norphan"
+  if [[ "$norphan" -eq 0 ]]; then log "nothing to prune"; return; fi
 
-  echo "folders that would be removed or trimmed (file count):"
+  log "folders that would be removed or trimmed (file count):"
   sed 's|/[^/]*$||' "$scratch/orphans.txt" | LC_ALL=C sort | uniq -c | sed 's/^ *//' | head -40
   rclone size "$dest" --files-from "$scratch/orphans.txt" 2>/dev/null | sed 's/^/  /' || true
 
   if [[ ${#DRY[@]} -gt 0 || "$YES" -ne 1 ]]; then
-    echo "nothing deleted. Re-run with --yes to delete these files."
+    log "nothing deleted. Re-run with --yes to delete these files."
     return
   fi
   if [[ $((norphan * 2)) -gt "$nremote" && "$FORCE" -ne 1 ]]; then
@@ -238,9 +246,11 @@ deploy_prune() {
     exit 1
   fi
   rclone delete "$dest" --files-from "$scratch/orphans.txt" --transfers 16 --checkers 32 --progress
-  echo "deleted $norphan file(s)"
+  log "deleted $norphan file(s)"
 }
 
+t_start=$SECONDS
+trap 'rc=$?; log "$cmd finished in $(fmt_elapsed $((SECONDS - t_start))) (exit $rc)"' EXIT
 case "$cmd" in
   media) deploy_media ;;
   site)  deploy_site ;;

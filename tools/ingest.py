@@ -23,6 +23,8 @@ import argparse, hashlib, json, re, shutil, subprocess, sys, time, unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from tslog import log, fmt_elapsed
+
 ROOT = Path(__file__).resolve().parent.parent
 VIDEO_EXTS = {".mp4", ".m4v", ".mkv", ".mov", ".avi", ".webm", ".wmv", ".flv",
               ".mpg", ".mpeg", ".ts", ".m2ts", ".mts", ".3gp", ".ogv"}
@@ -75,12 +77,12 @@ def encode(src, out_dir, fast):
     if has_audio(src):
         cmd += ["-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-ar", "48000"]
     else:
-        print(f"warning: no audio in {src.name}")
+        log(f"warning: no audio in {src.name}")
         cmd += ["-an"]
     cmd += ["-f", "hls", "-hls_time", "4", "-hls_playlist_type", "vod",
             "-hls_segment_filename", str(out_dir / "seg_%05d.ts"),
             str(out_dir / "index.m3u8")]
-    print(f"start {src.name}: {duration:.0f}s of video", flush=True)
+    log(f"start {src.name}: {duration:.0f}s of video")
     t0 = time.time()
     try:
         subprocess.run(cmd, check=True)
@@ -88,7 +90,7 @@ def encode(src, out_dir, fast):
         shutil.rmtree(out_dir, ignore_errors=True)
         raise
     took = time.time() - t0
-    print(f"done {src.name}: {duration:.0f}s of video in {took:.1f}s ({duration / took:.1f}x realtime)")
+    log(f"done {src.name}: {duration:.0f}s of video in {took:.1f}s ({duration / took:.1f}x realtime)")
     return duration
 
 
@@ -187,10 +189,10 @@ def main():
                 v = by_source[s]
                 shutil.rmtree(out_root / "channels" / ch / v["id"], ignore_errors=True)
                 cat["videos"].remove(v)
-                print(f"pruned: {ch}/{s}")
+                log(f"pruned: {ch}/{s}")
             else:
-                print(f"missing source (use --prune to remove): {ch}/{s}")
-        print(f"channel '{name}': {len(found)} videos found, "
+                log(f"missing source (use --prune to remove): {ch}/{s}")
+        log(f"channel '{name}': {len(found)} videos found, "
               f"{sum(1 for j in jobs if j[0] == ch)} to encode")
 
     def run(job):
@@ -217,7 +219,7 @@ def main():
                 _, entry = fut.result()
             except Exception as e:
                 failed.append(f"{ch}/{rel}")
-                print(f"FAILED {ch}/{rel}: {e}", file=sys.stderr)
+                log(f"FAILED {ch}/{rel}: {e}", file=sys.stderr)
                 continue
             cat = catalogs[ch][1]
             cat["videos"] = [v for v in cat["videos"] if v["source"] != entry["source"]]
@@ -230,10 +232,14 @@ def main():
 
     for ch, (_, cat) in catalogs.items():
         hours = sum(v["durationSec"] for v in cat["videos"]) / 3600
-        print(f"{ch}: {len(cat['videos'])} videos, {hours:.2f} hours")
+        log(f"{ch}: {len(cat['videos'])} videos, {hours:.2f} hours")
     if failed:
         sys.exit(f"{len(failed)} failed: {', '.join(failed)}")
 
 
 if __name__ == "__main__":
-    main()
+    t_start = time.time()
+    try:
+        main()
+    finally:
+        log(f"ingest finished in {fmt_elapsed(time.time() - t_start)}")

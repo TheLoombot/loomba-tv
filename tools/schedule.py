@@ -26,6 +26,8 @@ import argparse, json, math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from tslog import log
+
 ROOT = Path(__file__).resolve().parent.parent
 POOL_ID = "_standalone"
 
@@ -99,18 +101,18 @@ def build_schedule(videos, strategy, max_share, cycle_hours):
 
 def report(shows, name):
     cycle_sec = sum(s["slots"] * (sum(v["durationSec"] for v in s["videos"]) / len(s["videos"])) for s in shows)
-    print(f"{name}: {sum(len(s['videos']) for s in shows)} videos in {len(shows)} show(s); "
+    log(f"{name}: {sum(len(s['videos']) for s in shows)} videos in {len(shows)} show(s); "
           f"cycle ~{cycle_sec / 3600:.1f} h")
     if len(shows) < 2:
         return
-    print(f"  {'show':36} {'eps':>4} {'slots':>5} {'airtime':>8} {'plays/ep/day':>13} {'days per run':>13}")
+    log(f"  {'show':36} {'eps':>4} {'slots':>5} {'airtime':>8} {'plays/ep/day':>13} {'days per run':>13}")
     cycles_per_day = 86400 / cycle_sec
     for s in sorted(shows, key=lambda s: -s["slots"] * sum(v["durationSec"] for v in s["videos"]) / len(s["videos"])):
         avg = sum(v["durationSec"] for v in s["videos"]) / len(s["videos"])
         share = s["slots"] * avg / cycle_sec
         n = len(s["videos"])
         label = (s["name"] or "(standalone)")[:35]
-        print(f"  {label:36} {n:>4} {s['slots']:>5} {100 * share:>7.1f}% "
+        log(f"  {label:36} {n:>4} {s['slots']:>5} {100 * share:>7.1f}% "
               f"{s['slots'] * cycles_per_day / n:>13.2f} {n / (s['slots'] * cycles_per_day):>13.1f}")
 
 
@@ -138,7 +140,7 @@ def main():
         cat = json.loads(cat_path.read_text())
         videos = cat["videos"]
         if not videos:
-            print(f"{ch.name}: empty catalog, skipped")
+            log(f"{ch.name}: empty catalog, skipped")
             continue
         content = {
             "version": 2,
@@ -168,12 +170,12 @@ def main():
             if d.is_dir():
                 encoded += sum(f.stat().st_size for f in d.iterdir() if f.is_file())
         source = sum(v.get("size", 0) for v in videos)
-        print(f"  library: {sec / 3600:.2f} h, {human(encoded)} encoded (sources: {human(source)})")
+        log(f"  library: {sec / 3600:.2f} h, {human(encoded)} encoded (sources: {human(source)})")
         totals["videos"] += len(videos); totals["sec"] += sec
         totals["encoded"] += encoded; totals["source"] += source
 
     if totals["videos"]:
-        print(f"total: {totals['videos']} videos, {totals['sec'] / 3600:.2f} hours, "
+        log(f"total: {totals['videos']} videos, {totals['sec'] / 3600:.2f} hours, "
               f"{human(totals['encoded'])} encoded (sources: {human(totals['source'])})")
 
 
