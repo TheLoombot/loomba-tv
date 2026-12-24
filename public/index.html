@@ -59,11 +59,15 @@
     #player { flex: none; width: 100%; max-width: 854px; }
     #panel { flex: none; width: 100%; max-width: 420px; }
   }
-  /* Now playing is fixed-height, single-line text with ellipsis. Up next reserves room for all its rows
-     (min-height) but wraps long titles, so it grows only when a title needs more than one line. */
-  #now { padding-bottom: 16px; height: 96px; overflow: hidden; }
-  #now-title { font-size: 20px; font-weight: 700; color: #fff; line-height: 26px; height: 26px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #now-sub { color: #888; margin-top: 2px; line-height: 20px; height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* Now playing: a fixed-size body (so the box never changes size) in which long titles wrap. Room for a
+     3-line title, or a 1-line show name plus a 3-line episode title; anything longer ends in an ellipsis. */
+  #now { padding-bottom: 16px; }
+  #now-body { height: 90px; overflow: hidden; }
+  #now-title, #now-sub { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+  #now-title { font-size: 20px; font-weight: 700; color: #fff; line-height: 26px; -webkit-line-clamp: 3; }
+  #now-title:has(+ #now-sub:not(:empty)) { -webkit-line-clamp: 1; }
+  #now-sub { color: #888; margin-top: 2px; line-height: 20px; -webkit-line-clamp: 3; }
+  #now-sub:empty { margin-top: 0; }
   #next-wrap { min-height: 168px; }
   #next { width: 100%; border-collapse: collapse; table-layout: fixed; }
   #next tr { height: 56px; }
@@ -96,8 +100,10 @@
     .seg svg { width: 24px; height: 24px; }
     #side { padding: 12px; }
     #side h2 { margin-bottom: 6px; }
-    #now { height: 78px; padding-bottom: 10px; }
-    #now-title { font-size: 18px; line-height: 24px; height: 24px; }
+    #now { padding-bottom: 10px; }
+    #now-body { height: 72px; }
+    #now-title { font-size: 18px; line-height: 24px; -webkit-line-clamp: 2; }
+    #now-sub { -webkit-line-clamp: 2; }
     #next-wrap { min-height: 104px; }
     #next tr, #next td { height: 52px; }
     #next td { padding: 6px 0; }
@@ -147,7 +153,7 @@
       </div>
     </div>
     <div id="side">
-      <div id="now"><h2>Now playing</h2><div id="now-title"></div><div id="now-sub"></div></div>
+      <div id="now"><h2>Now playing</h2><div id="now-body"><div id="now-title"></div><div id="now-sub"></div></div></div>
       <h2>Up next</h2>
       <div id="next-wrap"><div id="next-box"><table id="next"><tbody></tbody></table></div></div>
     </div>
