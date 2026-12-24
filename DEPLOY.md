@@ -69,11 +69,16 @@ What `media` uploads, and in what order (so nothing ever points at a missing fil
 ## 5. Day-to-day workflow
 
 ```
-python3 tools/ingest.py --fast --jobs 2 ~/path/to/channel ...   # new/changed videos only
-python3 tools/schedule.py                                       # when the library changed; prints airtime per show
-                                                                # (--strategy equal|sqrt|cap|proportional, --max-share 0.15)
-tools/deploy.sh media                                           # push new files
+python3 tools/ingest.py ~/path/to/channel ...    # new/changed videos only; logs [n/total] per video
+python3 tools/schedule.py                        # when the library changed; prints airtime per show
+                                                 # (--strategy equal|sqrt|cap|proportional, --max-share 0.15)
+tools/deploy.sh media                            # push new files
 ```
+Ingest options: `--fast` (Apple hardware encoder), `--preset medium` (slower, about 10% smaller; default `faster`), `--prune` (remove entries for deleted sources), `--out DIR`. `--jobs N` rarely helps because ffmpeg already uses every core. Every command logs timestamps and its total elapsed time.
+
+Videos in a channel's root folder each count as their own show for airtime; put them in folders (for example one per artist) to make them share one show.
+
+To rename a show without re-encoding: change the `show` field on its videos in `public/channels/<channel>/catalog.json`, re-run `schedule.py --channel <channel>`, then `deploy.sh media`. (Renaming the source folder instead changes every video's id and re-encodes the whole show.) The name comes from the source folder again if a file is re-ingested.
 Changing the library or the schedule settings moves the schedule's epoch, so "now playing" jumps once for everyone; re-running with nothing changed keeps it.
 
 If you re-encode a video that is already uploaded, its segments keep the same names. Browsers and Cloudflare's edge may serve the old ones for up to 30 days. Purge the cache for the bucket (or the affected prefix) after re-encoding.

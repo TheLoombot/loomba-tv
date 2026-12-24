@@ -1,13 +1,13 @@
 # TV Channel App: Design Doc
 
 Status: v1 deployed on a custom domain (site: static-assets Worker; media: R2 behind its own hostname)
-Updated: 2026-12-21
+Updated: 2026-12-23
 
 ## 1. Summary
 
 A no-login web page that plays always-on "live TV channels" built from a personal library of videos in assorted formats. Viewers of a channel see roughly the same thing at roughly the same time. The system is "fake live": videos are pre-encoded to HLS and served as static files, and the browser decides what is playing from the wall clock and a per-channel schedule file. There is no server process running 24/7.
 
-Runbook for deploying and operating it: `DEPLOY.md`.
+Setup overview: `README.md`. Runbook for deploying and operating it: `DEPLOY.md`.
 
 ## 2. Goals and non-goals
 
@@ -33,9 +33,9 @@ Runbook for deploying and operating it: `DEPLOY.md`.
 | Sync | Approximate; drift of several seconds tolerated |
 | Schedule | Per-show airtime shares set offline (equal by default); each show has its own deck of episodes; the browser computes the timeline from a seeded shuffle |
 | Transitions | A brief gap between videos is acceptable (client-side scheduling, hls.js) |
-| UI | Video player, now-playing overlay, volume/mute, channel buttons (and up/down arrow keys), "up next" footer |
+| UI | Video with a progress bar, and a side panel (below the video on narrow screens): channel name, mute, channel up/down and picture-in-picture buttons (keys: up/down arrows, `M`, `P`), "now playing" (show name over episode title) and a three-item "up next" list. Long titles wrap |
 | Video format | 480p only, single rendition |
-| Audio | Muted autoplay with an unmute button; volume slider appears after first unmute |
+| Audio | Muted autoplay with an unmute button; no volume slider (devices have their own volume buttons) |
 | Hosting | Cloudflare: R2 (media) + a Worker with static assets (site), each on its own subdomain of a domain whose DNS is on Cloudflare |
 | Access | Public to anyone with the links; `noindex` only (see section 6) |
 
@@ -79,8 +79,13 @@ source:  News Net/Morning Show/Ep 1.mkv   ->  channels/news-net/morning-show/ep-
 - Input: any format ffmpeg can read.
 - Output per video: HLS VOD (H.264 main profile, AAC stereo, 4 s target segments, keyframe every 2 s), `channels/<ch>/<path>/index.m3u8`.
 - Renditions: 480p only (single rendition, no adaptive ladder). Add 720p and a master playlist later if needed.
-- Encoders: libx264 (default, about 900 kbps, preset medium, best quality per bit) or `--fast` for Apple's hardware encoder (h264_videotoolbox, about 1000 kbps, faster, slightly less efficient). `--jobs N` encodes N files at once. Measured on an M1: libx264 about 6.5x realtime, `--fast` about 9x, `--fast --jobs 2` about 15x. More parallel libx264 jobs gain almost nothing.
-- Audio loudness is normalized (loudnorm) so the channel does not jump in volume between videos.
+- Encoders: libx264 (default, about 900 kbps, `--preset faster` by default; `--preset medium` makes files about 10% smaller at the same quality but is slower) or `--fast` for Apple's hardware encoder (h264_videotoolbox, about 1000 kbps, faster, slightly less efficient; `--preset` is ignored).
+- Decoding uses VideoToolbox hardware decode for every encode (ffmpeg falls back to software for codecs it cannot handle). This is the biggest single speedup for HEVC sources.
+- `--jobs N` encodes N files at once, but ffmpeg already uses every core (or the single hardware encoder), so more than 1 is usually no faster.
+- Measured on an M1 with a 1080p 10-bit HEVC episode: 2.2x realtime with software decode, `medium` and 5.1 loudnorm; 4.7x with the current defaults. Easier sources (480p, H.264) encode faster. The source drive was not a bottleneck (a USB drive at about 32 MB/s against under 1 MB/s needed).
+- Audio is downmixed to stereo first, then loudness-normalized (loudnorm), so the channel does not jump in volume between videos. Downmixing first makes loudnorm about 2x faster than running it on 5.1.
+- Subtitle and data streams are dropped (`-sn -dn`); see Future work.
+- Logging: timestamped lines, a `[n/total]` counter per video (total = files that need encoding), and total elapsed time at the end. Ingest refuses a source folder that overlaps the output folder.
 - Record per video in `channels/<ch>/catalog.json`: `id`, `title`, `show`, `path`, `source`, `size`, `mtime`, `durationSec`.
 - `catalog.json` is local bookkeeping: it holds source file paths and is never uploaded.
 
@@ -102,7 +107,7 @@ source:  News Net/Morning Show/Ep 1.mkv   ->  channels/news-net/morning-show/ep-
 }
 ```
 
-- **Shows:** the first folder inside a channel. Files outside any show folder are pooled into one show.
+- **Shows:** the first folder inside a channel. Each video outside any show folder (in the channel root) is its own one-video show (id `_solo/<video id>`), so it gets as much airtime as a whole show folder.
 - **Strategy (`--strategy`):** `equal` (default: every show gets the same airtime), `sqrt` (share grows with the square root of the show's size), `cap` (proportional, but no show above `--max-share`), `proportional` (the old behavior: every episode once per loop, so big shows dominate). `--max-share` (default 15%) is also a ceiling for the other strategies, but never below an equal split.
 - **Slots:** `slots` = how many of the show's episodes air per cycle, chosen so airtime matches the target share over `--cycle-hours` (default 24, so a cycle is about a day). A channel with a single show just plays each episode once per cycle.
 - **Epoch:** the epoch is kept when a regeneration changes nothing, so re-running is safe. If the library or settings changed it moves to the top of the previous hour, and viewers see a one-time jump.
@@ -116,7 +121,7 @@ The client turns this into a timeline (`createTimeline` in `player.js`):
 - **Stability warning:** the shuffle, interleave and deck algorithms are part of the contract. Changing them changes what every viewer sees, so treat it as versioned (`version` in the file). Older flat schedules still load, as a single show.
 - **Future curation:** per-show weights, in-order playback for shows meant to be watched sequentially, and fixed time slots (for example "movie night at 20:00") can be added as settings or explicit entries.
 
-Equal airtime has a price: small shows repeat more often. On the first library (10 shows, 139 episodes) it gave each show about 10% of the day, and a one-film show airs about three times a day, against a nine-day run for the largest show. Use `--strategy cap` (or `sqrt`) for a gentler rebalancing.
+Equal airtime has a price: small shows repeat more often. On the first library (10 shows, 139 episodes) it gave each show about 10% of the day, and a one-film show airs about three times a day, against a nine-day run for the largest show. Root videos make this stronger: in a channel of 21 root videos plus one 26-video show (EMTV), each root video gets about 4.5% of the day and plays 6 to 30 times a day, and a very short clip can play over a hundred times. Use `--strategy cap` (or `sqrt`) for a gentler rebalancing, or put root videos into folders so they share a show.
 
 ### 4.3 Player (browser)
 
@@ -128,7 +133,7 @@ Static page (`index.html`, `player.js`, `config.js`) using `hls.js` from a CDN (
 4. Load `channels/<ch>/<videoId>/index.m3u8`, seek to the offset, start playing muted.
 5. About 30 seconds before the next entry starts, prefetch its playlist and first three segments (a warm-up that lands in the browser cache and Cloudflare's edge cache). When the clock crosses the next entry's start, load it; the load is then mostly cache hits. Once the first frame plays, the player logs the time taken and how far behind the clock it started, and if it is more than 2 seconds behind it seeks forward to match the clock. Remaining gap is the hls.js start-up, around a second when warm; a second hidden video element swapped in at the boundary would remove it (future work).
 6. Every 30 s, compare `video.currentTime` to the clock-derived position; seek if off by more than 8 s.
-7. UI: now-playing overlay on the video (channel and show, title), a thin progress bar with elapsed/total time for the current video (computed from the shared clock, so it matches the schedule even while buffering), a Mute/Unmute button of fixed width, a volume slider (hidden until the first unmute; hidden on iOS, where programmatic volume is ignored), fullscreen button, a channel button row, and the next three entries as "up next".
+7. UI: a thin progress bar under the video (computed from the shared clock, so it matches the schedule even while buffering; the empty track stays visible while tuning), and a side panel with the channel name, a status tag ("Tuning..."), mute, channel up/down and picture-in-picture buttons, "now playing" (show name over episode title; a title that already contains the show name stands alone) and the next three entries as "up next". Long titles wrap. In the side-by-side layout (wider than 1260 px) the Now Playing block has a fixed size and Up Next reserves room for three single-line rows and grows downward when titles wrap, without moving the video or anything above it; the video and panel stay vertically centered. There is no volume slider and no fullscreen button (the video is meant to stay on the page).
 
 `MEDIA_BASE` (from `config.js`) is where `channels.json`, schedules and segments are fetched from; empty means the same origin, which is how local development works.
 
@@ -150,7 +155,7 @@ Failure handling: if a video fails to load, skip to the next entry after 2 s. If
 - Egress: $0 on R2. For reference, a 480p stream is about 0.45 GB per viewer-hour, which would matter only on a paid-egress provider.
 - Operations: each viewer fetches a segment every few seconds, so read operations scale with viewing hours. They are well inside R2's free tier for personal-scale viewing; watch them if traffic grows.
 - Compute: none beyond the free tier of the static-assets Worker (static asset requests are free).
-- Encode time: a one-time local cost; about 13 hours for 200 hours of video with `--fast --jobs 2` on an M1 (estimate from synthetic benchmarks).
+- Encode time: a one-time local cost. At the 4.7x realtime measured on 1080p HEVC with the current defaults, 200 hours of video takes about 43 hours on an M1; 480p or H.264 sources are faster.
 
 ## 6. Privacy, rights and access
 
@@ -166,7 +171,8 @@ Failure handling: if a video fails to load, skip to the next entry after 2 s. If
 - **Shared DNS zone:** the domain also carries a website and email, so DNS changes there have wider impact than for this app alone; keep the existing records intact.
 - **Public access to licensed content:** see section 6.
 - **Library changes shift the schedule:** changing the library or the fairness settings moves the epoch, so what is on now jumps once for everyone.
-- **Equal airtime repeats small shows often:** a one-episode show airs several times a day. `--strategy cap` or `sqrt` soften it; per-show weights would give finer control.
+- **Equal airtime repeats small shows often:** a one-episode show (including every video in a channel root) airs several times a day, and a very short clip far more. `--strategy cap` or `sqrt` soften it, as does putting root videos into folders; per-show weights would give finer control.
+- **No captions yet:** subtitle streams are dropped at ingest, so sources with subtitles play without them.
 - **Stale caches after re-encode:** re-encoded videos keep their segment names; edge and browser caches can serve old segments for up to 30 days unless purged.
 - **Mid-ingest uploads:** uploading while ingest runs is safe (re-runs only add files) but can leave orphaned segments of videos that were in progress.
 - **Gap between videos:** cold starts took 5-10 s (new hls.js instance, playlist and first segments fetched one after another from an uncached origin). Mitigated by the warm-up prefetch and catch-up seek; measure with the `[tv]` console log and consider a standby video element if it is still too long.
@@ -181,8 +187,10 @@ Failure handling: if a video fails to load, skip to the next entry after 2 s. If
 - Curated schedule: fixed time slots, show-based scheduling, categories, dayparting.
 - Bumpers and idents between videos to give a TV feel and hide transitions.
 - Full TV-guide view; fading overlay and controls after inactivity.
-- Cap frame rate at the source rate (max 30) instead of forcing 30; `--threads` and `--preset` ingest options.
-- Captions (WebVTT), multiple audio tracks, a 720p rendition.
+- Cap frame rate at the source rate (max 30) instead of forcing 30.
+- Per-show airtime weights and a minimum duration or play cap for very short clips; a `tools/rename-show` helper (today a show is renamed by editing `show` in `catalog.json`, re-running `schedule.py` and `deploy.sh media`; no re-encode).
+- Captions: ingest currently drops subtitles (`-sn`). Plan: extract each text subtitle track (not image formats like PGS) to a single `<video-id>/subs.vtt` per video instead of HLS segments, add `*.vtt` to `deploy.sh` media/prune, and add a `<track>` element plus a CC button in the player (the browser syncs it to the playback position, so mid-video joins work).
+- Multiple audio tracks, a 720p rendition.
 - Vendor `hls.js`; basic analytics (concurrent viewers) if wanted.
 
 ## 9. Milestones
