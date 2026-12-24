@@ -187,11 +187,21 @@ function findCurrent(t) {
   return entries.find(e => e.startMs <= t && t < e.endMs) || null;
 }
 
-// Two display lines for an entry: show name first, then the episode title. When the title already
-// contains the show name (or there is no show) it stands alone on the first line.
+// Two display lines for an entry: show name first, then the episode title. A title that starts with the
+// show name ("Looney Tunes - S1932E18 - Title") has it removed so it is not said twice; one that only
+// mentions the show elsewhere, or has no show, stands alone on the first line.
 function entryLines(e) {
-  if (e.show && !e.title.toLowerCase().includes(e.show.toLowerCase())) return [e.show, e.title];
-  return [e.title, ""];
+  if (!e.show) return [e.title, ""];
+  const lower = e.title.toLowerCase();
+  for (const name of [e.show, e.show.replace(/\s*\(\d{4}\)\s*$/, "")]) {   // also try without a trailing "(2003)"
+    const n = name.toLowerCase();
+    if (n && lower.startsWith(n)) {
+      const rest = e.title.slice(n.length).replace(/^[\s\-\u2013\u2014:._]+/, "");
+      if (rest) return [e.show, rest];
+    }
+  }
+  if (lower.includes(e.show.toLowerCase())) return [e.title, ""];
+  return [e.show, e.title];
 }
 
 function renderInfo() {
