@@ -82,6 +82,7 @@ def encode(src, out_dir, fast, preset, tag=""):
     else:
         log(f"{tag}warning: no audio in {src.name}")
         cmd += ["-an"]
+    cmd += ["-sn", "-dn"]   # no subtitle or data streams: ffmpeg would otherwise write .vtt segments we never serve
     cmd += ["-f", "hls", "-hls_time", "4", "-hls_playlist_type", "vod",
             "-hls_segment_filename", str(out_dir / "seg_%05d.ts"),
             str(out_dir / "index.m3u8")]
