@@ -176,7 +176,7 @@ Failure handling: if a video fails to load, skip to the next entry after 2 s. If
 - **Stale caches after re-encode:** re-encoded videos keep their segment names; edge and browser caches can serve old segments for up to 30 days unless purged.
 - **Mid-ingest uploads:** uploading while ingest runs is safe (re-runs only add files) but can leave orphaned segments of videos that were in progress.
 - **Gap between videos:** cold starts took 5-10 s (new hls.js instance, playlist and first segments fetched one after another from an uncached origin). Mitigated by the warm-up prefetch and catch-up seek; measure with the `[tv]` console log and consider a standby video element if it is still too long.
-- **Mobile autoplay and background behavior:** muted autoplay works on most browsers, but iOS has quirks (`playsinline` is set; the volume slider is hidden there).
+- **Mobile autoplay and background behavior:** muted autoplay works on most browsers, but iOS has quirks (`playsinline` is set). When a browser refuses autoplay anyway (iOS Low Power Mode), the player shows its own "tap to play" button over the video, because the native play button is hidden and the video ignores taps.
 - **Third-party script:** `hls.js` is loaded from a public CDN; vendoring it would remove that dependency.
 - **Mixed source quality:** ingest warns on missing audio, but does not yet flag odd aspect ratios or very low resolutions. Frame rate is forced to 30 fps, which duplicates frames for 24/25 fps sources.
 

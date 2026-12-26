@@ -14,6 +14,7 @@ const media = path => (MEDIA_BASE ? MEDIA_BASE + "/" : "") + path;
 const video = document.getElementById("v");
 const nextEl = document.getElementById("next");
 const statusEl = document.getElementById("status");
+const tapPlay = document.getElementById("tap-play");
 const nowTitle = document.getElementById("now-title");
 const nowSub = document.getElementById("now-sub");
 const channelNameEl = document.getElementById("channel-name");
@@ -265,6 +266,17 @@ async function prefetchEntry(entry) {
   } catch (e) { /* best effort only */ }
 }
 
+// Start playback. Browsers can refuse even muted autoplay (iOS Low Power Mode, data saver); then the video
+// stays paused and the native play button is hidden and untappable (the video ignores pointer events), so
+// show our own "tap to play" button. A tap is a user gesture, which lets play() through.
+function startVideo() {
+  video.play().then(() => { tapPlay.hidden = true; }).catch(e => {
+    if (e && e.name === "NotAllowedError") tapPlay.hidden = false;
+  });
+}
+tapPlay.addEventListener("click", () => { tapPlay.hidden = true; startVideo(); });
+video.addEventListener("playing", () => { tapPlay.hidden = true; });
+
 function stopPlayback(keepFrame) {
   if (hls) { hls.destroy(); hls = null; }
   video.pause();
@@ -294,7 +306,7 @@ function play(entry, offsetSec) {
     video.src = src;
     if (startAt > 0) video.addEventListener("loadedmetadata", () => { video.currentTime = startAt; }, { once: true });
   }
-  video.play().catch(() => { /* autoplay blocked; muted should normally pass */ });
+  startVideo();
 
   // Diagnostics: a timeline of everything that happens during the first seconds of a transition, and a
   // "real playback" metric (currentTime has advanced >= 1 s), since the first `playing` event can fire
